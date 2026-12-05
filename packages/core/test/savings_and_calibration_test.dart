@@ -281,9 +281,12 @@ void main() {
         cameras: 0,
         habit: LargeDownloadHabit.rarely,
       );
+      final rec = engine.buildRecommendation(detectedCamera);
+      // One camera + medium-home baseline lands on the 100 Mbps tier.
+      expect(rec.downloadMbps, 100);
       final savings = engine.estimateSavings(
         detectedCamera,
-        const CurrentPlan(downloadMbps: 300, monthlyPrice: 60),
+        const CurrentPlan(downloadMbps: 100, monthlyPrice: 50),
       );
       expect(savings.matchedTierUploadUnverified, isTrue);
     });
