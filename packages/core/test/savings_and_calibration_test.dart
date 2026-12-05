@@ -81,13 +81,26 @@ void main() {
   group('estimateSavings', () {
     const engine = RecommendationEngine();
 
+    // A household whose upload demand fits comfortably in the 300 Mbps
+    // tier's paired upload capacity (50 Mbps): no cloud backup, no cameras,
+    // no calls or remote workers. Recommends 300 Mbps download.
+    HouseholdScenario lowUploadScenario() => scenario(
+          streams4k: 2,
+          streamsHd: 2,
+          videoCalls: 0,
+          remoteWorkers: 0,
+          gamers: 1,
+          cloudBackup: false,
+          cameras: 0,
+        );
+
     test('estimates savings when current plan is two tiers above recommendation', () {
-      // Typical medium household recommends 300 Mbps (see engine tests).
-      final rec = engine.buildRecommendation(scenario());
+      // Low-upload medium household recommends 300 Mbps.
+      final rec = engine.buildRecommendation(lowUploadScenario());
       expect(rec.downloadMbps, 300);
 
       final savings = engine.estimateSavings(
-        scenario(),
+        lowUploadScenario(),
         const CurrentPlan(downloadMbps: 1000, monthlyPrice: 80),
       );
       expect(savings.isOverpaying, isTrue);
@@ -97,10 +110,26 @@ void main() {
       expect(savings.needsUpgrade, isFalse);
     });
 
+    test('does not claim savings when the cheaper tier cannot cover upload demand', () {
+      // The default scenario needs ~64 Mbps upload (backup + cameras +
+      // calls) with headroom, but the 300 Mbps tier only pairs with
+      // 50 Mbps upload. Downsizing could strand the household's uploads,
+      // so no saving may be claimed even though the download tiers differ.
+      final rec = engine.buildRecommendation(scenario());
+      expect(rec.downloadMbps, 300);
+
+      final savings = engine.estimateSavings(
+        scenario(),
+        const CurrentPlan(downloadMbps: 1000, monthlyPrice: 80),
+      );
+      expect(savings.estimatedMonthlySavings, 0);
+      expect(savings.isOverpaying, isFalse);
+    });
+
     test('maps arbitrary advertised speeds onto the tier ladder', () {
       // 940 Mbps advertises as the 1000 Mbps tier.
       final savings = engine.estimateSavings(
-        scenario(),
+        lowUploadScenario(),
         const CurrentPlan(downloadMbps: 940, monthlyPrice: 80),
       );
       expect(savings.estimatedMonthlySavings, 30);
@@ -182,6 +211,40 @@ void main() {
       );
       final rec = engine.buildRecommendation(empty, measuredDownloadMbps: 500);
       expect(rec.confidence, isNot(ConfidenceScore.high));
+    });
+
+    test('a single device with no usage does not promote on measurement alone', () {
+      // Throughput says nothing about demand: one device and no declared
+      // activity stays at medium even with a speed test.
+      final minimal = scenario(
+        devices: const [_kHighConfidenceTv],
+        streams4k: 0,
+        streamsHd: 0,
+        videoCalls: 0,
+        remoteWorkers: 0,
+        gamers: 0,
+        cloudBackup: false,
+        cameras: 0,
+        habit: LargeDownloadHabit.rarely,
+      );
+      final rec = engine.buildRecommendation(minimal, measuredDownloadMbps: 500);
+      expect(rec.confidence, ConfidenceScore.medium);
+    });
+
+    test('two devices plus a measurement promote to high confidence', () {
+      final twoDevices = scenario(
+        devices: const [_kHighConfidenceTv, _kHighConfidenceTv],
+        streams4k: 0,
+        streamsHd: 0,
+        videoCalls: 0,
+        remoteWorkers: 0,
+        gamers: 0,
+        cloudBackup: false,
+        cameras: 0,
+        habit: LargeDownloadHabit.rarely,
+      );
+      final rec = engine.buildRecommendation(twoDevices, measuredDownloadMbps: 500);
+      expect(rec.confidence, ConfidenceScore.high);
     });
 
     test('zero or negative measured speeds are ignored', () {

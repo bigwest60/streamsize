@@ -88,6 +88,42 @@ void main() {
     });
   });
 
+  group('deduplicateDevices', () {
+    test('collapses one device advertising multiple service types', () {
+      // A printer responding on both _ipp and _printer, and a Sonos player
+      // on both _sonos and _airplay, must each count once.
+      final devices = [
+        classifyDevice('OfficePrinter._ipp._tcp.local'),
+        classifyDevice('OfficePrinter._printer._tcp.local'),
+        classifyDevice('KitchenSonos._sonos._tcp.local'),
+        classifyDevice('KitchenSonos._airplay._tcp.local'),
+        classifyDevice('LivingRoomAppleTV._airplay._tcp.local'),
+      ];
+      final deduped = deduplicateDevices(devices);
+      expect(deduped.length, 3);
+      expect(deduped.where((d) => d.category == DeviceCategory.printer).length, 1);
+      // KitchenSonos keeps its first-seen classification (_sonos → smartHome).
+      expect(deduped.firstWhere((d) => d.displayName == 'KitchenSonos').category,
+          DeviceCategory.smartHome);
+    });
+
+    test('keeps distinct devices with similar names', () {
+      final devices = [
+        classifyDevice('Printer._ipp._tcp.local'),
+        classifyDevice('OfficePrinter._ipp._tcp.local'),
+      ];
+      expect(deduplicateDevices(devices).length, 2);
+    });
+
+    test('matches host names case-insensitively', () {
+      final devices = [
+        classifyDevice('OfficePrinter._ipp._tcp.local'),
+        classifyDevice('officeprinter._printer._tcp.local'),
+      ];
+      expect(deduplicateDevices(devices).length, 1);
+    });
+  });
+
   group('DartMDNSDiscoveryService.discoverVisibleDevices', () {
     test('returns platformSupportsScan=false on macos', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;

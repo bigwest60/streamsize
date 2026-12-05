@@ -49,13 +49,7 @@ class RecommendationEngine {
           gamers: scenario.onlineGamers,
         );
 
-    final uploadDemand =
-        (scenario.simultaneousVideoCalls * a.videoCallUploadMbps) +
-        (scenario.remoteWorkers * a.remoteWorkerUploadMbps) +
-        _cameraUploadLoad(scenario.devices, scenario.securityCameraCount) +
-        (scenario.cloudBackupEnabled ? a.cloudBackupUploadMbps : 0) +
-        (detectedCounts[DeviceCategory.nas] ?? 0) * a.nasUploadMbps +
-        a.homeProfileUploadMbps(scenario.homeProfile);
+    final uploadDemand = _uploadDemandMbps(scenario, detectedCounts);
 
     final normalizedDownload = _normalizeDownload(_withHeadroom(downloadDemand));
     final normalizedUpload = _normalizeUpload(_withHeadroom(uploadDemand));
@@ -86,6 +80,12 @@ class RecommendationEngine {
   /// Savings use [BandwidthAssumptions.typicalMonthlyPriceDeltaPerTierStep]
   /// per tier step between the two tiers and are capped at the user's
   /// current monthly price, so the estimate can never exceed what they pay.
+  ///
+  /// A downsizing saving is only claimed when the recommended (cheaper)
+  /// download tier's paired upload capacity still covers the household's
+  /// upload demand: many asymmetric plans pair lower download tiers with
+  /// much lower upload, so a download-only comparison could otherwise
+  /// recommend a plan that cannot support cameras, calls, or backups.
   SavingsEstimate estimateSavings(
     HouseholdScenario scenario,
     CurrentPlan currentPlan, {
@@ -97,8 +97,12 @@ class RecommendationEngine {
     final recommendedTier =
         _tierIndexFor(BandwidthAssumptions.downloadTiers, recommendation.downloadMbps);
     final stepsDown = currentTier - recommendedTier;
+    final requiredUpload = _withHeadroom(
+      _uploadDemandMbps(scenario, _detectedCountsOf(scenario)),
+    );
+    final recommendedUploadCapacity = _uploadCapacityForDownloadTier(recommendedTier);
     var monthlySavings = 0.0;
-    if (stepsDown > 0) {
+    if (stepsDown > 0 && recommendedUploadCapacity >= requiredUpload) {
       monthlySavings = stepsDown * assumptions.typicalMonthlyPriceDeltaPerTierStep;
       if (monthlySavings > currentPlan.monthlyPrice) {
         monthlySavings = currentPlan.monthlyPrice;
@@ -110,6 +114,37 @@ class RecommendationEngine {
       currentMonthlyPrice: currentPlan.monthlyPrice,
       estimatedMonthlySavings: monthlySavings,
     );
+  }
+
+  /// Upload demand of the household, in Mbps before headroom.
+  int _uploadDemandMbps(HouseholdScenario scenario, Map<DeviceCategory, int> detectedCounts) {
+    final a = assumptions;
+    return (scenario.simultaneousVideoCalls * a.videoCallUploadMbps) +
+        (scenario.remoteWorkers * a.remoteWorkerUploadMbps) +
+        _cameraUploadLoad(scenario.devices, scenario.securityCameraCount) +
+        (scenario.cloudBackupEnabled ? a.cloudBackupUploadMbps : 0) +
+        (detectedCounts[DeviceCategory.nas] ?? 0) * a.nasUploadMbps +
+        a.homeProfileUploadMbps(scenario.homeProfile);
+  }
+
+  /// Counts of detected devices per category (unknown devices excluded).
+  static Map<DeviceCategory, int> _detectedCountsOf(HouseholdScenario scenario) {
+    final counts = <DeviceCategory, int>{};
+    for (final device in scenario.devices) {
+      if (device.category == DeviceCategory.unknown) continue;
+      counts.update(device.category, (value) => value + 1, ifAbsent: () => 1);
+    }
+    return counts;
+  }
+
+  /// Upload capacity paired with a download-tier ladder index. The upload
+  /// ladder is one rung shorter, so the top download tiers share the top
+  /// upload tier.
+  static int _uploadCapacityForDownloadTier(int downloadTierIndex) {
+    const uploads = BandwidthAssumptions.uploadTiers;
+    final index =
+        downloadTierIndex < uploads.length ? downloadTierIndex : uploads.length - 1;
+    return uploads[index];
   }
 
   /// Maps an arbitrary advertised speed to its position in the tier ladder
@@ -259,10 +294,23 @@ class RecommendationEngine {
     if (totalDevices >= 4 && ratio >= 0.6 && hasExplicitUsage) {
       return ConfidenceScore.high;
     }
-    // A measured line speed is direct evidence about the household's actual
-    // connection, so it promotes a device-backed or usage-backed estimate to
-    // high confidence (a measurement beats a declaration).
-    if (hasMeasuredSpeed && (totalDevices >= 1 || hasExplicitUsage)) {
+    // A measured line speed is evidence about the household's actual
+    // connection, but it does not corroborate *demand* inputs: throughput
+    // says nothing about how many streams or uploads the home runs. So it
+    // only promotes an estimate with substantive device or usage evidence
+    // (two or more devices, or heavy declared usage) to high confidence;
+    // a single device or a single declared activity stays at medium.
+    final substantiveUsage =
+        (scenario.simultaneous4kStreams +
+            scenario.simultaneousHdStreams +
+            scenario.simultaneousVideoCalls +
+            scenario.remoteWorkers +
+            scenario.onlineGamers) >=
+            2 ||
+        scenario.securityCameraCount > 0 ||
+        scenario.cloudBackupEnabled ||
+        scenario.largeDownloadHabit != LargeDownloadHabit.rarely;
+    if (hasMeasuredSpeed && (totalDevices >= 2 || substantiveUsage)) {
       return ConfidenceScore.high;
     }
     if (totalDevices >= 1 || hasExplicitUsage) {

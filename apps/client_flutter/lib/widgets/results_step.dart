@@ -370,7 +370,7 @@ class _CalibrationNote extends StatelessWidget {
         : (
             Icons.info_outline_rounded,
             const Color(0xFFE09A3E),
-            'Your current line peaks around ${measured.round()} Mbps, below the $recommendedDownloadMbps Mbps recommendation — your existing connection is the bottleneck, not your device count.',
+            'Your current line measured around ${measured.round()} Mbps, below the $recommendedDownloadMbps Mbps recommendation. One speed test can be limited by Wi-Fi, the testing device, or network conditions, so treat this as a hint — not a diagnosis — that your connection may be the constraint.',
           );
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,

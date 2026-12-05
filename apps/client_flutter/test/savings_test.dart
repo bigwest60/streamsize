@@ -106,9 +106,10 @@ void main() {
   });
 
   group('ResultsStep calibration note', () {
-    testWidgets('explains that the current line is the bottleneck', (tester) async {
+    testWidgets('frames a below-recommendation test as a hint, not a diagnosis', (tester) async {
       await _pumpResults(tester, measuredDownloadMbps: 120);
-      expect(find.textContaining('bottleneck'), findsOneWidget);
+      expect(find.textContaining('not a diagnosis'), findsOneWidget);
+      expect(find.textContaining('Wi-Fi'), findsOneWidget);
     });
 
     testWidgets('confirms the line already meets the recommendation', (tester) async {

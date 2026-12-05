@@ -51,3 +51,25 @@ DetectedDevice classifyDevice(String serviceName) {
     connection: ConnectionType.wifi,
   );
 }
+
+/// Deduplicates devices that advertise more than one Bonjour service type.
+///
+/// A single physical device can respond on several service types at once
+/// (a printer on `_ipp` and `_printer`, a Sonos player on `_sonos` and
+/// `_airplay`, an Apple TV on `_airplay` and `_raop`). Each response would
+/// otherwise become its own [DetectedDevice] and be counted multiple times
+/// in the recommendation — even though the service types classify the same
+/// host into different categories (e.g. `_airplay` → tv vs `_raop` →
+/// smartHome). Keeps the first record per host name, matched
+/// case-insensitively.
+List<DetectedDevice> deduplicateDevices(Iterable<DetectedDevice> devices) {
+  final seen = <String>{};
+  final result = <DetectedDevice>[];
+  for (final device in devices) {
+    final key = device.displayName.trim().toLowerCase();
+    if (seen.add(key)) {
+      result.add(device);
+    }
+  }
+  return result;
+}

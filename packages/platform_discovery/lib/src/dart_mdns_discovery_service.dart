@@ -112,7 +112,10 @@ class DartMDNSDiscoveryService implements DiscoveryService {
       await Future.wait(subscriptions.map((sub) => sub.cancel()));
 
       return DiscoveryResult(
-        devices: serviceNames.map(classifyDevice).toList(),
+        // Deduplicate: one physical device can advertise several service
+        // types (e.g. a printer on _ipp and _printer) and must be counted
+        // once, not once per service type.
+        devices: deduplicateDevices(serviceNames.map(classifyDevice)),
         platformSupportsScan: true,
         // The result is authoritative only when every lookup completed
         // without error and within the deadline; otherwise the device list
