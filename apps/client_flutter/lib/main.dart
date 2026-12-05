@@ -207,10 +207,14 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _devicesNetworkKey = networkKeyNow;
       _renderedGeneration = generation;
       _isScanning = false;
+      // If the only scan this session already failed, the cached list is
+      // unrefreshed: keep the staleness warning visible even though the
+      // hard failure card yields to the device list (the point of the
+      // cache).
+      _refreshFailedRetained = _scanFailed;
       _scanFailed = false;
       _scenario = _scenario.copyWith(devices: _allDevices);
       _cachedResultsShown = true;
-      _refreshFailedRetained = false;
     });
     // Announce the cached results: the fresh scan's completion announcement
     // is suppressed once cached results are shown, so screen-reader users
