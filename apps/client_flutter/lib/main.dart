@@ -98,6 +98,11 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   /// no verifiable results are displayed: the UI must not present this as
   /// an authoritative "no devices found" result.
   bool _scanFailed = false;
+
+  /// True when a failed refresh retained the previous (verified) device
+  /// list: the devices are shown, but the UI must warn that the list could
+  /// not be re-verified and may be stale.
+  bool _refreshFailedRetained = false;
   bool _cachedResultsShown = false;
 
   /// Monotonic scan counter: completions from superseded scans (e.g. an
@@ -205,6 +210,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _scanFailed = false;
       _scenario = _scenario.copyWith(devices: _allDevices);
       _cachedResultsShown = true;
+      _refreshFailedRetained = false;
     });
     // Announce the cached results: the fresh scan's completion announcement
     // is suppressed once cached results are shown, so screen-reader users
@@ -316,6 +322,9 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
         // A failed scan with no verifiable results must be reported as a
         // failure, not as an empty scan.
         _scanFailed = stale || _devices.isEmpty;
+        // Retained devices survived a failed refresh: keep them, but warn
+        // that the list could not be re-verified and may be stale.
+        _refreshFailedRetained = !stale && _devices.isNotEmpty;
       });
       return;
     }
@@ -326,6 +335,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _isScanning = false;
       _scanCompleted = true;
       _scanFailed = false;
+      _refreshFailedRetained = false;
       _renderedGeneration = generation;
       // The new results have no verified network binding yet: clear any
       // binding from the previous scan so a failed rescan cannot treat
@@ -390,6 +400,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _scanCompleted = false;
       _scanFailed = false;
       _cachedResultsShown = false;
+      _refreshFailedRetained = false;
       _scanGeneration++;
       _scenario = _defaultScenario();
     });
@@ -408,6 +419,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       // A user-initiated rescan always announces its completion, even when
       // cached results were displayed at startup.
       _cachedResultsShown = false;
+      _refreshFailedRetained = false;
       _scanGeneration++;
     });
     _discoverDevices();
@@ -525,6 +537,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
         devices: _allDevices,
         isScanning: _isScanning,
         scanFailed: _scanFailed,
+        refreshFailedRetained: _refreshFailedRetained,
         platformSupportsScan: _platformSupportsScan,
         onCategoryChanged: _onCategoryChanged,
         onAddDeviceManually: _addDeviceManually,
@@ -1023,6 +1036,7 @@ class _DevicesStep extends StatelessWidget {
     required this.devices,
     required this.isScanning,
     required this.scanFailed,
+    required this.refreshFailedRetained,
     required this.platformSupportsScan,
     required this.onCategoryChanged,
     required this.onAddDeviceManually,
@@ -1032,6 +1046,10 @@ class _DevicesStep extends StatelessWidget {
   final List<DetectedDevice> devices;
   final bool isScanning;
   final bool scanFailed;
+
+  /// True when a failed refresh retained the previous device list; the UI
+  /// shows a staleness warning alongside the retained devices.
+  final bool refreshFailedRetained;
   final bool platformSupportsScan;
   final void Function(DetectedDevice device, DeviceCategory category) onCategoryChanged;
   final VoidCallback onAddDeviceManually;
@@ -1079,6 +1097,48 @@ class _DevicesStep extends StatelessWidget {
                       'The network scan timed out or failed, so we cannot confirm what is on your network. Tap "Rescan network" to try again, or add your devices manually below — the recommendation will still be accurate.',
                       style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
                       textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+        if (refreshFailedRetained && !isScanning && devices.isNotEmpty) ...[
+          Semantics(
+            label:
+                'The scan could not be refreshed. Showing your last scan; devices may have joined or left since then. Tap Rescan network to try again.',
+            container: true,
+            child: ExcludeSemantics(
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: const Color(0xFFFDE68A)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.warning_amber_rounded,
+                        size: 24, color: Color(0xFFD97706)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Showing your last scan',
+                              style: theme.textTheme.titleSmall),
+                          const SizedBox(height: 4),
+                          Text(
+                            'The scan could not be refreshed, so we kept your last results. Devices may have joined or left your network since then. Tap "Rescan network" to try again.',
+                            style: theme.textTheme.bodySmall
+                                ?.copyWith(height: 1.5),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),

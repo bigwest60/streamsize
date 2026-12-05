@@ -11,6 +11,8 @@ All notable changes to Streamsize are documented here.
 - **Re-enabled end-to-end widget test** for the full onboarding flow, including "Start over" reset and manual-device sidebar count (closes #19; regression cover for #12 and #13)
 
 ### Fixed
+- **Retained-scan staleness warning** — when a refresh fails but the previous device list is still verified for the current network, the device step now shows a "Showing your last scan" warning instead of silently presenting retained devices as current
+- **macOS mDNS browser failures propagate** — the native plugin now reports an `NWBrowser` failure as a failed scan instead of returning a partial device list that could replace and persist over valid cached results
 - **Migrated to `package:material_ui`** — Flutter 3.50 stable deprecates `package:flutter/material.dart`, which failed the `--fatal-infos` CI analyze gate on every open PR; the app now imports the official successor library (material_ui ^1.12.0) and declares the matching `sdk: ^3.13.0` constraint
 - **Speed-test isolate resource cleanup** — http clients created inside isolate entry points are now always closed (part of #16)
 - **Stale macOS-only scan messaging** — in-app empty state and README now reflect Windows/Linux support via the pure-Dart mDNS fallback (closes #14)
