@@ -188,15 +188,27 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     return device.copyWith(category: override);
   }
 
-  /// Refresh the network identity, then persist the raw scan. Runs unawaited
-  /// so slow interface enumeration never delays rendering scan results.
-  /// Category corrections are stored separately (network-independent) and
-  /// are never touched here, so a fast scan can't erase them.
-  Future<void> _persistScan(int generation) async {
-    _networkKey = await _scanCache.currentNetworkKey();
+  /// Persist the raw scan, bound to the network it was collected on. Runs
+  /// unawaited so slow interface enumeration never delays rendering scan
+  /// results. Category corrections are stored separately (network-independent)
+  /// and are never touched here, so a fast scan can't erase them.
+  Future<void> _persistScan(
+      int generation, Future<String> collectedOnNetwork) async {
+    final collectedKey = await collectedOnNetwork;
+    final currentKey = await _scanCache.currentNetworkKey();
     if (!mounted || generation != _scanGeneration) return;
+    _networkKey = currentKey;
+    if (collectedKey != 'unknown' &&
+        currentKey != 'unknown' &&
+        collectedKey != currentKey) {
+      // The network changed while this scan was running: the devices belong
+      // to the old network and must not be saved under the new key.
+      debugPrint(
+          '[main.dart] skipping scan persist: network changed during scan');
+      return;
+    }
     await _scanCache.saveScan(CachedScan(
-      networkKey: _networkKey!,
+      networkKey: currentKey,
       savedAt: DateTime.now(),
       devices: _devices,
     ));
@@ -205,6 +217,9 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   Future<void> _discoverDevices() async {
     final generation = _scanGeneration;
     debugPrint('[main.dart] _discoverDevices called');
+    // Capture the network identity at scan start (without blocking discovery)
+    // so results can be bound to the network they were collected on.
+    final collectedOnNetwork = _scanCache.currentNetworkKey();
     DiscoveryResult? scanned;
     try {
       scanned = await _discovery.discoverVisibleDevices();
@@ -221,10 +236,10 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
         );
     debugPrint('[main.dart] discovered ${result.devices.length} devices, platformSupportsScan=${result.platformSupportsScan}');
     if (!mounted || generation != _scanGeneration) return; // Superseded.
-    if (!result.succeeded && _devices.isNotEmpty) {
-      // Transient discovery failure: keep whatever results we already have
-      // (cached or from a prior scan) instead of replacing them with an
-      // empty list and persisting the loss.
+    if (!result.succeeded) {
+      // A failed scan is never authoritative: keep whatever results we
+      // already have (possibly none, while the cache read is still running)
+      // and never persist an empty scan over a valid cache.
       setState(() => _isScanning = false);
       return;
     }
@@ -235,7 +250,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _scanCompleted = true;
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
-    unawaited(_persistScan(generation));
+    unawaited(_persistScan(generation, collectedOnNetwork));
     if (_cachedResultsShown) return; // Cached results were already announced.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
