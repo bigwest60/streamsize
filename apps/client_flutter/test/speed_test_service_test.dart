@@ -1,0 +1,194 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:streamsize_client/services/speed_test_service.dart';
+
+/// The smoke probe is a GET to the download endpoint with bytes=0; identify
+/// it by URL so it can be told apart from real measurements.
+bool isProbe(http.Request request) =>
+    request.url.toString().contains('measId=0&bytes=0');
+
+/// Minimal client whose primary download streams valid chunks (so elapsed
+/// time is measurable) and whose probe fails.
+class _RecoveryClient extends http.BaseClient {
+  _RecoveryClient();
+
+  final requested = <String>[];
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requested.add('${request.method} ${request.url}');
+    if (request.url.toString().contains('measId=0&bytes=0')) {
+      return http.StreamedResponse(const Stream<List<int>>.empty(), 500);
+    }
+    Stream<List<int>> chunks() async* {
+      for (var i = 0; i < 10; i++) {
+        yield List.filled(10000, 48);
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+    }
+
+    return http.StreamedResponse(chunks(), 200, contentLength: 100000);
+  }
+}
+
+void main() {
+  test('download demotes primary to one bounded attempt when probe fails',
+      () async {
+    final requested = <String>[];
+    final service = SpeedTestService(
+      client: MockClient((request) async {
+        requested.add('${request.method} ${request.url}');
+        if (isProbe(request)) return http.Response('', 500);
+        if (request.url.toString().contains('bytes=10000000')) {
+          return http.Response('', 500); // recovery attempt also fails
+        }
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    await service.measureDownload();
+
+    expect(service.primaryEndpointUnavailable, isTrue);
+    expect(
+      requested.where((r) => r.contains('bytes=10000000')).length,
+      lessThanOrEqualTo(1),
+      reason: 'a failed probe must not trigger the full primary measurement',
+    );
+    expect(
+      requested.any((r) => r.contains('proof.ovh.net')),
+      isTrue,
+      reason: 'OVH fallback should still be attempted',
+    );
+  });
+
+  test('successful recovery download is returned without waiting for '
+      'fallback', () async {
+    final client = _RecoveryClient();
+    final service = SpeedTestService(client: client);
+
+    final result = await service.measureDownload();
+
+    expect(result, isNotNull, reason: 'the successful recovery measurement '
+        'must not be discarded');
+    expect(
+      client.requested.any((r) => r.contains('proof.ovh.net')),
+      isFalse,
+      reason: 'a stalled fallback must not be awaited after a successful '
+          'recovery',
+    );
+  });
+
+  test('download uses Cloudflare primary when smoke test passes', () async {
+    final requested = <String>[];
+    final service = SpeedTestService(
+      client: MockClient((request) async {
+        requested.add('${request.method} ${request.url}');
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    await service.measureDownload();
+
+    expect(service.primaryEndpointUnavailable, isFalse);
+    expect(
+      requested.any((r) =>
+          r.startsWith('GET https://speed.cloudflare.com/__down') &&
+          r.contains('bytes=10000000')),
+      isTrue,
+    );
+  });
+
+  test('upload recovery attempt after a failed probe is bounded and returns '
+      'null on failure', () async {
+    final service = SpeedTestService(
+      uploadRecoveryTimeout: const Duration(milliseconds: 200),
+      client: MockClient((request) async {
+        if (isProbe(request)) return http.Response('', 500);
+        if (request.method == 'POST') return http.Response('', 503);
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    // The probe is advisory: the service still makes one bounded attempt at
+    // the real upload endpoint. With no fallback URL, an unsuccessful
+    // attempt must return null rather than hang.
+    final result = await service.measureUpload();
+    expect(result, isNull);
+  });
+
+  test('smoke test success is cached for the session', () async {
+    final requested = <String>[];
+    final service = SpeedTestService(
+      client: MockClient((request) async {
+        requested.add('${request.method} ${request.url}');
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    await service.measureDownload();
+    await service.measureDownload();
+
+    expect(
+      requested.where((r) => r.contains('measId=0&bytes=0')).length,
+      1,
+      reason: 'successful smoke test should run once per session',
+    );
+  });
+
+  test('transient probe failures are retried on the next measurement',
+      () async {
+    final requested = <String>[];
+    var endpointOk = false;
+    final service = SpeedTestService(
+      client: MockClient((request) async {
+        requested.add('${request.method} ${request.url}');
+        if (isProbe(request)) {
+          return http.Response('', endpointOk ? 200 : 500);
+        }
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    await service.measureDownload(); // offline: probe fails
+    expect(
+        requested.where((r) => r.contains('measId=0&bytes=0')).length, 1);
+
+    endpointOk = true; // connectivity returns
+    await service.measureDownload();
+    expect(
+      requested.where((r) => r.contains('measId=0&bytes=0')).length,
+      2,
+      reason: 'failures must not be cached permanently',
+    );
+    expect(
+      requested.any((r) => r.contains('bytes=10000000')),
+      isTrue,
+      reason: 'primary measurement should run once the endpoint recovers',
+    );
+  });
+
+  test('concurrent measurements share a single endpoint probe', () async {
+    var probeCount = 0;
+    final service = SpeedTestService(
+      client: MockClient((request) async {
+        if (isProbe(request)) {
+          probeCount++;
+          return http.Response('', 200);
+        }
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    // Two concurrent measurements enter the probe before either completes;
+    // they must share one in-flight probe rather than running divergent ones.
+    // (Downloads are used because MockClient cannot consume the upload body.)
+    await Future.wait([service.measureDownload(), service.measureDownload()]);
+
+    expect(
+      probeCount,
+      1,
+      reason: 'concurrent callers must not run divergent probes',
+    );
+  });
+}

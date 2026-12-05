@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:streamsize_core/streamsize_core.dart';
 
 import 'spotlight_card.dart';

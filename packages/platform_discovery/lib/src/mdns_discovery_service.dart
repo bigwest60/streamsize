@@ -44,19 +44,37 @@ class MDNSDiscoveryService implements DiscoveryService {
     try {
       // .timeout(10s) is a dead-man switch (crash guard), not scan duration
       // control. Swift asyncAfter(5s) always resolves first under normal
-      // conditions. This timeout only fires if the Swift plugin hangs or crashes.
+      // conditions. This timeout only fires if the Swift plugin hangs or
+      // crashes; a timed-out scan is reported as failed so callers keep
+      // cached results instead of treating it as "no devices found".
+      var timedOut = false;
       final names = await _channel
           .invokeListMethod<String>('discoverServices')
-          .timeout(const Duration(seconds: 10), onTimeout: () => []) ?? [];
+          .timeout(const Duration(seconds: 10), onTimeout: () {
+            timedOut = true;
+            return [];
+          }) ??
+          [];
       return DiscoveryResult(
         devices: names.map(classifyDevice).toList(),
         platformSupportsScan: true,
+        succeeded: !timedOut,
       );
     } on MissingPluginException {
       // Plugin not registered (e.g. running in tests).
       return const DiscoveryResult(
         devices: [],
         platformSupportsScan: false,
+      );
+    } on PlatformException {
+      // The native plugin reported an mDNS browser failure (e.g. NWBrowser
+      // failed to start): the collected names are incomplete and must not
+      // be treated as an authoritative scan. Report failure so callers keep
+      // cached results instead of overwriting them with a partial list.
+      return const DiscoveryResult(
+        devices: [],
+        platformSupportsScan: true,
+        succeeded: false,
       );
     }
   }

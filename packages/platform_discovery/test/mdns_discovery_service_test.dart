@@ -127,6 +127,39 @@ void main() {
       expect(result.devices[1].category, DeviceCategory.smartHome);
     });
 
+    test('returns succeeded=false when the native plugin reports a browser failure', () async {
+      // The Swift plugin signals an NWBrowser failure with a FlutterError,
+      // which surfaces as a PlatformException on the Dart side. The scan
+      // must be reported as failed (not authoritative) so callers keep
+      // cached results instead of overwriting them with a partial list.
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.streamsize/mdns'),
+        (MethodCall methodCall) async {
+          throw PlatformException(
+            code: 'browserFailed',
+            message: 'One or more mDNS browsers failed during the scan.',
+          );
+        },
+      );
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('com.streamsize/mdns'),
+          null,
+        );
+      });
+
+      final sut = MDNSDiscoveryService();
+      final result = await sut.discoverVisibleDevices();
+      expect(result.platformSupportsScan, isTrue);
+      expect(result.succeeded, isFalse);
+      expect(result.devices, isEmpty);
+    });
+
     test('isPlatformSupported returns bool', () {
       expect(MDNSDiscoveryService.isPlatformSupported, isA<bool>());
     });

@@ -4,7 +4,14 @@ Deferred work items captured during engineering review sessions.
 
 ---
 
-## Scan results persistence across restarts
+## ~~Scan results persistence across restarts~~ ✅ Done
+
+Implemented in `lib/services/scan_cache_service.dart`: scans + user category
+overrides persist to JSON in the app-support directory, keyed by network
+(/24 prefix). Cached results render immediately on launch while discovery
+refreshes in the background; a "Rescan network" button forces a fresh scan.
+
+<details><summary>Original spec</summary>
 
 **What:** Persist the last scan result + user category corrections to local storage
 (SharedPreferences or JSON file). On subsequent launches, show persisted result immediately
@@ -25,6 +32,39 @@ results are keyed by network (SSID or subnet) to avoid showing stale data when t
 moves to a different network.
 
 **Depends on / blocked by:** NWBrowser mDNS implementation (this PR).
+
+</details>
+
+---
+
+## Distinguish networks that share a subnet (platform SSID identity)
+
+**What:** Replace the /24-subnet cache key with a network identity that
+distinguishes two networks sharing the same subnet (e.g. a home network and
+a coffee shop both on `192.168.1.0/24`). Today the key is the sorted set of
+/24 subnets, which is stable across DHCP changes but cannot tell apart
+different networks on the same subnet.
+
+**Why:** Cached devices are restored immediately on launch when the key
+matches. If the user moves between two same-subnet networks, the previous
+network's devices can be displayed (and retained if the fresh scan fails),
+producing a recommendation for the wrong household.
+
+**Pros:** Removes the last known cache-attribution gap; makes the
+persistence feature safe on shared-subnet networks.
+
+**Cons:** Requires a platform channel for SSID/BSSID (macOS CoreWLAN,
+Windows WLAN API, Linux NetworkManager/dbus) — native code on three
+platforms, well beyond a pure-Dart change.
+
+**Context:** Documented limitation in `scan_cache_service.dart`
+(`currentNetworkKey`). Mitigations already in place: cached results are
+replaced by the fresh scan within seconds, the cache has a 7-day TTL,
+failed scans never persist, and retained devices are revalidated against
+the current network on every failed rescan.
+
+**Priority:** P3 (risk window is small; needs product sign-off on native
+permissions for SSID access)
 
 ---
 
@@ -50,7 +90,15 @@ Extracting the results step restores readability and makes each widget independe
 
 ---
 
-## Speed test endpoint versioning
+## ~~Speed test endpoint versioning~~ ✅ Done
+
+Implemented in `lib/services/speed_test_service.dart`: a session-cached HEAD
+smoke test against the Cloudflare endpoint runs before the first measurement.
+On failure, Cloudflare measurement is skipped (download falls back to OVH,
+upload returns null) and the UI shows "Speed test endpoint unavailable"
+rather than a generic failure.
+
+<details><summary>Original spec</summary>
 
 **What:** Add a lightweight smoke-test before the first speed test run — a HEAD request
 to the Cloudflare endpoint to verify it's responding with 200. Cache the result for the
@@ -72,5 +120,7 @@ and skip to fallback. OVH fallback has a stable URL contract (documented resourc
 **Priority:** P2 (nice-to-have, not launch-blocking)
 
 **Depends on / blocked by:** NWBrowser mDNS implementation (this PR).
+
+</details>
 
 ---

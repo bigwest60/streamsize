@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:streamsize_core/streamsize_core.dart';
 import 'package:streamsize_platform_discovery/streamsize_platform_discovery.dart';
 import 'services/export_service.dart';
+import 'services/scan_cache_service.dart';
 import 'services/speed_test_service.dart';
 import 'widgets/add_device_modal.dart';
 import 'widgets/results_step.dart';
@@ -71,10 +72,42 @@ class RecommendationFlowPage extends StatefulWidget {
 class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   final _engine = RecommendationEngine();
   final _speedTest = SpeedTestService();
+  final _scanCache = ScanCacheService();
   late final DiscoveryService _discovery;
   late HouseholdScenario _scenario;
   List<DetectedDevice> _devices = [];
   final List<DetectedDevice> _manualDevices = [];
+
+  /// User category corrections keyed by device display name, persisted so
+  /// they survive restarts (see TODOS.md: scan results persistence).
+  final Map<String, DeviceCategory> _categoryOverrides = {};
+  late final Future<void> _overridesLoaded;
+  String? _networkKey;
+
+  /// Network the currently displayed scanned devices belong to, used to
+  /// revalidate retained results when a later scan fails.
+  String? _devicesNetworkKey;
+
+  /// Scan generation whose results are currently displayed. The network
+  /// binding may only be updated by the generation that owns the display,
+  /// so a superseded scan's late network lookup can't corrupt it.
+  int? _renderedGeneration;
+  bool _scanCompleted = false;
+
+  /// True when the most recent scan failed (timeout or runtime error) and
+  /// no verifiable results are displayed: the UI must not present this as
+  /// an authoritative "no devices found" result.
+  bool _scanFailed = false;
+
+  /// True when a failed refresh retained the previous (verified) device
+  /// list: the devices are shown, but the UI must warn that the list could
+  /// not be re-verified and may be stale.
+  bool _refreshFailedRetained = false;
+  bool _cachedResultsShown = false;
+
+  /// Monotonic scan counter: completions from superseded scans (e.g. an
+  /// initial discovery overtaken by an explicit rescan) are ignored.
+  int _scanGeneration = 0;
   bool _isScanning = true;
   bool _isSpeedTesting = false;
   bool _platformSupportsScan = true;
@@ -113,32 +146,238 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     super.initState();
     _discovery = widget.discovery ?? MDNSDiscoveryService();
     _scenario = _defaultScenario();
-    _discoverDevices();
+    // Kick off the cache read and a fresh discovery concurrently under the
+    // same scan generation. The cache (when it matches the current network)
+    // renders immediately; discovery then refreshes the list in the
+    // background. Neither blocks the other.
+    _overridesLoaded = _loadOverrides();
+    unawaited(_loadCachedScan());
+    unawaited(_discoverDevices());
+  }
+
+  /// Loads persisted category corrections. Corrections the user made while
+  /// the read was in flight win (putIfAbsent), so a slow load can't clobber
+  /// a newer choice. Loaded corrections are applied to whatever results are
+  /// displayed, even when the cache read was superseded by a rescan, so
+  /// saved categories are never lost for the session.
+  Future<void> _loadOverrides() async {
+    final loaded = await _scanCache.loadOverrides();
+    if (!mounted) return;
+    var added = false;
+    for (final entry in loaded.entries) {
+      if (!_categoryOverrides.containsKey(entry.key)) {
+        _categoryOverrides[entry.key] = entry.value;
+        added = true;
+      }
+    }
+    if (!added) return;
+    setState(() {
+      _devices = _devices.map(_applyOverride).toList();
+      _scenario = _scenario.copyWith(devices: _allDevices);
+    });
+  }
+
+  /// Restore persisted state: category corrections are network-independent
+  /// user preferences and are always loaded; the cached device list is shown
+  /// only when it matches the current network and no fresh scan has landed
+  /// first.
+  Future<void> _loadCachedScan() async {
+    final generation = _scanGeneration;
+    await _overridesLoaded;
+    final cached = await _scanCache.loadScan();
+    if (!mounted) return;
+    // Recheck the network immediately before applying: it can change while
+    // the cache read is pending, and cached devices must never be shown on
+    // a different network.
+    final networkKeyNow = await _scanCache.currentNetworkKey();
+    if (!mounted) return;
+    _networkKey ??= networkKeyNow;
+
+    final superseded = generation != _scanGeneration;
+    if (_scanCompleted ||
+        superseded ||
+        networkKeyNow == 'unknown' || // Identity unestablished: never a match.
+        cached == null ||
+        cached.networkKey != networkKeyNow ||
+        cached.devices.isEmpty) {
+      return;
+    }
+    setState(() {
+      _devices = cached.devices.map(_applyOverride).toList();
+      _devicesNetworkKey = networkKeyNow;
+      _renderedGeneration = generation;
+      _isScanning = false;
+      // If the only scan this session already failed, the cached list is
+      // unrefreshed: keep the staleness warning visible even though the
+      // hard failure card yields to the device list (the point of the
+      // cache).
+      _refreshFailedRetained = _scanFailed;
+      _scanFailed = false;
+      _scenario = _scenario.copyWith(devices: _allDevices);
+      _cachedResultsShown = true;
+    });
+    // Announce the cached results: the fresh scan's completion announcement
+    // is suppressed once cached results are shown, so screen-reader users
+    // would otherwise get no scan feedback on return visits.
+    _announceScan(
+      'Showing your last scan. ${cached.devices.length} '
+      'device${cached.devices.length == 1 ? '' : 's'} found.',
+    );
+  }
+
+  DetectedDevice _applyOverride(DetectedDevice device) {
+    final override = _categoryOverrides[device.displayName];
+    if (override == null || override == device.category) return device;
+    return device.copyWith(category: override);
+  }
+
+  /// Persist the raw scan, bound to the network it was collected on. Runs
+  /// unawaited so slow interface enumeration never delays rendering scan
+  /// results. Category corrections are stored separately (network-independent)
+  /// and are never touched here, so a fast scan can't erase them.
+  Future<void> _persistScan(
+      int generation, Future<String> collectedOnNetwork) async {
+    final collectedKey = await collectedOnNetwork;
+    final currentKey = await _scanCache.currentNetworkKey();
+    if (!mounted) return;
+    if (collectedKey != 'unknown' && generation == _renderedGeneration) {
+      // This scan still owns the displayed results (a rescan may have
+      // superseded the scan counter, but it hasn't rendered its own
+      // results yet): bind the displayed devices to the network they were
+      // collected on. A superseded scan whose results are no longer on
+      // screen must not touch the binding.
+      _devicesNetworkKey = collectedKey;
+    }
+    if (generation != _scanGeneration) return;
+    _networkKey = currentKey;
+    if (collectedKey == 'unknown' || currentKey == 'unknown') {
+      // Network identity could not be established: skip persistence rather
+      // than attributing devices to an unidentified network.
+      debugPrint(
+          '[main.dart] skipping scan persist: network identity unknown');
+      return;
+    }
+    if (collectedKey != currentKey) {
+      // The network changed while this scan was running: the displayed
+      // results belong to the old network. Drop them and rescan on the
+      // current network instead of recommending stale devices.
+      debugPrint(
+          '[main.dart] network changed during scan; discarding results and rescanning');
+      if (_devicesNetworkKey == collectedKey) {
+        setState(() {
+          _devices = [];
+          _devicesNetworkKey = null;
+          _scenario = _scenario.copyWith(devices: _allDevices);
+        });
+      }
+      _rescan();
+      return;
+    }
+    await _scanCache.saveScan(CachedScan(
+      networkKey: currentKey,
+      savedAt: DateTime.now(),
+      devices: _devices,
+    ));
   }
 
   Future<void> _discoverDevices() async {
+    final generation = _scanGeneration;
     debugPrint('[main.dart] _discoverDevices called');
-    final result = await _discovery.discoverVisibleDevices();
+    // Capture the network identity at scan start (without blocking discovery)
+    // so results can be bound to the network they were collected on.
+    final collectedOnNetwork = _scanCache.currentNetworkKey();
+    DiscoveryResult? scanned;
+    try {
+      scanned = await _discovery.discoverVisibleDevices();
+    } catch (e) {
+      // A discovery implementation threw: treat as a failed scan, not an
+      // authoritative empty result.
+      debugPrint('[main.dart] discovery failed: $e');
+    }
+    final result = scanned ??
+        const DiscoveryResult(
+          devices: [],
+          platformSupportsScan: true,
+          succeeded: false,
+        );
     debugPrint('[main.dart] discovered ${result.devices.length} devices, platformSupportsScan=${result.platformSupportsScan}');
-    if (!mounted) return;
+    if (!mounted || generation != _scanGeneration) return; // Superseded.
+    if (!result.succeeded) {
+      // A failed scan is never authoritative: never persist an empty scan
+      // over a valid cache. Revalidate retained results against the current
+      // network: if the network changed since they were scanned, drop them
+      // instead of recommending devices from the wrong network.
+      final currentKey = await _scanCache.currentNetworkKey();
+      if (!mounted || generation != _scanGeneration) return;
+      // Retained results are kept only when they can be positively verified
+      // as belonging to the current network. An unknown binding (e.g. the
+      // persist task was superseded before it resolved) or an unknown
+      // current identity means the devices cannot be verified: discard them
+      // rather than recommending devices from an unverifiable network.
+      final stale = _devices.isNotEmpty &&
+          (_devicesNetworkKey == null || _devicesNetworkKey != currentKey);
+      setState(() {
+        if (stale) {
+          _devices = [];
+          _devicesNetworkKey = null;
+          _scenario = _scenario.copyWith(devices: _allDevices);
+        }
+        _isScanning = false;
+        // A failed scan with no verifiable results must be reported as a
+        // failure, not as an empty scan.
+        _scanFailed = stale || _devices.isEmpty;
+        // Retained devices survived a failed refresh: keep them, but warn
+        // that the list could not be re-verified and may be stale.
+        _refreshFailedRetained = !stale && _devices.isNotEmpty;
+      });
+      return;
+    }
+    final previousNames = _devices.map((d) => d.displayName).toSet();
     setState(() {
-      _devices = List<DetectedDevice>.from(result.devices);
+      _devices = result.devices.map(_applyOverride).toList();
       _platformSupportsScan = result.platformSupportsScan;
       _isScanning = false;
+      _scanCompleted = true;
+      _scanFailed = false;
+      _refreshFailedRetained = false;
+      _renderedGeneration = generation;
+      // The new results have no verified network binding yet: clear any
+      // binding from the previous scan so a failed rescan cannot treat
+      // these devices as verified against the old network. The persist
+      // task re-establishes the binding once identity is resolved.
+      _devicesNetworkKey = null;
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
+    unawaited(_persistScan(generation, collectedOnNetwork));
+    if (_cachedResultsShown) {
+      // Cached results were announced when displayed. Announce the fresh
+      // result only when it actually changes the device list, so the
+      // background refresh is not silently skipped for screen-reader users.
+      final freshNames = result.devices.map((d) => d.displayName).toSet();
+      final changed = previousNames.length != freshNames.length ||
+          !previousNames.containsAll(freshNames);
+      if (changed) {
+        _announceScan(_deviceCountMessage(result.devices.length));
+      }
+      return;
+    }
+    _announceScan(_deviceCountMessage(result.devices.length));
+  }
+
+  /// Announces a scan result to screen readers after the current frame.
+  /// No-op when semantics are disabled (e.g. in most widget tests).
+  void _announceScan(String message) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (!WidgetsBinding.instance.semanticsEnabled) return;
       // ignore: deprecated_member_use
-      SemanticsService.announce(
-        result.devices.isEmpty
-            ? 'Network scan complete. No devices found. You can add devices manually.'
-            : 'Network scan complete. ${result.devices.length} device${result.devices.length == 1 ? '' : 's'} found.',
-        Directionality.of(context),
-      );
+      SemanticsService.announce(message, Directionality.of(context));
     });
   }
+
+  static String _deviceCountMessage(int count) => count == 0
+      ? 'Network scan complete. No devices found. You can add devices manually.'
+      : 'Network scan complete. $count device${count == 1 ? '' : 's'} found.';
 
   void _handleNext() {
     if (_stepIndex < 3) {
@@ -154,18 +393,44 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     setState(() {
       _stepIndex = 0;
       _devices = [];
+      _devicesNetworkKey = null;
+      _renderedGeneration = null;
       _manualDevices.clear();
       _measuredDownloadMbps = null;
       _measuredUploadMbps = null;
       _speedTestRunId++;
       _isSpeedTesting = false;
       _isScanning = true;
+      _scanCompleted = false;
+      _scanFailed = false;
+      _cachedResultsShown = false;
+      _refreshFailedRetained = false;
+      _scanGeneration++;
       _scenario = _defaultScenario();
     });
     _discoverDevices();
   }
 
+  /// User-initiated refresh of the device scan (rescan affordance for the
+  /// persisted-results fast path). Bumps the scan generation so any older
+  /// in-flight discovery or cache read is superseded.
+  void _rescan() {
+    if (_isScanning) return;
+    setState(() {
+      _isScanning = true;
+      _scanCompleted = false;
+      _scanFailed = false;
+      // A user-initiated rescan always announces its completion, even when
+      // cached results were displayed at startup.
+      _cachedResultsShown = false;
+      _refreshFailedRetained = false;
+      _scanGeneration++;
+    });
+    _discoverDevices();
+  }
+
   void _onCategoryChanged(DetectedDevice device, DeviceCategory category) {
+    _categoryOverrides[device.displayName] = category;
     setState(() {
       final di = _devices.indexWhere((d) => d.displayName == device.displayName);
       if (di >= 0) {
@@ -177,6 +442,13 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       }
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
+    // Corrections are network-independent preferences: persist them on
+    // their own channel so scan writes can never race them away. Wait for
+    // the initial load first so the save includes every persisted entry.
+    unawaited(() async {
+      await _overridesLoaded;
+      await _scanCache.saveOverrides(Map.of(_categoryOverrides));
+    }());
   }
 
   Future<void> _addDeviceManually() async {
@@ -198,11 +470,35 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     ]);
     if (!mounted) return;
     if (runId != _speedTestRunId) return;
+    final bothFailed = results[0] == null && results[1] == null;
     setState(() {
       _measuredDownloadMbps = results[0];
       _measuredUploadMbps = results[1];
       _isSpeedTesting = false;
     });
+    if (bothFailed && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _speedTest.primaryEndpointUnavailable
+                ? 'Speed test endpoint unavailable. Please try again later.'
+                : 'Speed test unavailable. Please check your connection.',
+          ),
+        ),
+      );
+    } else if (results[1] == null &&
+        _speedTest.primaryEndpointUnavailable &&
+        mounted) {
+      // Download succeeded via the fallback, but upload was skipped because
+      // the primary endpoint is down: surface that partial failure too.
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Upload could not be measured: speed test endpoint unavailable.',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _shareText(PlanRecommendation recommendation) async {
@@ -244,9 +540,12 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _DevicesStep(
         devices: _allDevices,
         isScanning: _isScanning,
+        scanFailed: _scanFailed,
+        refreshFailedRetained: _refreshFailedRetained,
         platformSupportsScan: _platformSupportsScan,
         onCategoryChanged: _onCategoryChanged,
         onAddDeviceManually: _addDeviceManually,
+        onRescan: _rescan,
       ),
       _UsageStep(
         scenario: _scenario,
@@ -740,16 +1039,25 @@ class _DevicesStep extends StatelessWidget {
   const _DevicesStep({
     required this.devices,
     required this.isScanning,
+    required this.scanFailed,
+    required this.refreshFailedRetained,
     required this.platformSupportsScan,
     required this.onCategoryChanged,
     required this.onAddDeviceManually,
+    required this.onRescan,
   });
 
   final List<DetectedDevice> devices;
   final bool isScanning;
+  final bool scanFailed;
+
+  /// True when a failed refresh retained the previous device list; the UI
+  /// shows a staleness warning alongside the retained devices.
+  final bool refreshFailedRetained;
   final bool platformSupportsScan;
   final void Function(DetectedDevice device, DeviceCategory category) onCategoryChanged;
   final VoidCallback onAddDeviceManually;
+  final VoidCallback onRescan;
 
   @override
   Widget build(BuildContext context) {
@@ -767,11 +1075,87 @@ class _DevicesStep extends StatelessWidget {
           style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
         ),
         const SizedBox(height: 24),
-        if (devices.isEmpty && !isScanning) ...[
+        if (scanFailed && !isScanning) ...[
+          Semantics(
+            label:
+                'The network scan could not be completed. Check your connection and try again, or add your devices manually below.',
+            container: true,
+            child: ExcludeSemantics(
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF7F0),
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: const Color(0xFFF0E3D8)),
+                ),
+                child: Column(
+                  children: [
+                    const Icon(Icons.wifi_off_rounded,
+                        size: 40, color: Color(0xFFE07A5F)),
+                    const SizedBox(height: 12),
+                    Text('Scan could not be completed',
+                        style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 8),
+                    Text(
+                      'The network scan timed out or failed, so we cannot confirm what is on your network. Tap "Rescan network" to try again, or add your devices manually below — the recommendation will still be accurate.',
+                      style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+        if (refreshFailedRetained && !isScanning && devices.isNotEmpty) ...[
+          Semantics(
+            label:
+                'The scan could not be refreshed. Showing your last scan; devices may have joined or left since then. Tap Rescan network to try again.',
+            container: true,
+            child: ExcludeSemantics(
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: const Color(0xFFFDE68A)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.warning_amber_rounded,
+                        size: 24, color: Color(0xFFD97706)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Showing your last scan',
+                              style: theme.textTheme.titleSmall),
+                          const SizedBox(height: 4),
+                          Text(
+                            'The scan could not be refreshed, so we kept your last results. Devices may have joined or left your network since then. Tap "Rescan network" to try again.',
+                            style: theme.textTheme.bodySmall
+                                ?.copyWith(height: 1.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+        if (devices.isEmpty && !isScanning && !scanFailed) ...[
           Semantics(
             label: platformSupportsScan
                 ? 'No devices detected. The scan finished but found nothing. Add your devices manually below.'
-                : 'Network scan not available. Automatic scanning is only on macOS. Add your devices manually below.',
+                : 'Network scan not available on this device. Add your devices manually below.',
             container: true,
             child: ExcludeSemantics(
               child: Container(
@@ -794,7 +1178,7 @@ class _DevicesStep extends StatelessWidget {
                   Text(
                     platformSupportsScan
                         ? 'The scan finished but found nothing. This can happen on networks with mDNS isolation. Tap "Add a device manually" below to list your devices — the recommendation will still be accurate.'
-                        : 'Automatic network scanning is available on macOS only. Tap "Add a device manually" below to list your devices — the recommendation will still be accurate.',
+                        : 'Automatic network scanning is not available on this device. Tap "Add a device manually" below to list your devices — the recommendation will still be accurate.',
                     style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
                     textAlign: TextAlign.center,
                   ),
@@ -804,7 +1188,8 @@ class _DevicesStep extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
-        ] else ...[
+        ],
+        if (devices.isNotEmpty || isScanning) ...[
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
@@ -876,6 +1261,20 @@ class _DevicesStep extends StatelessWidget {
               label: Semantics(
                 label: addLabel,
                 child: const Text('Add a device manually'),
+              ),
+            ),
+          );
+        }),
+        Builder(builder: (context) {
+          const rescanLabel = 'Run the network scan again';
+          return Tooltip(
+            message: rescanLabel,
+            child: TextButton.icon(
+              onPressed: isScanning ? null : onRescan,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: Semantics(
+                label: rescanLabel,
+                child: Text(isScanning ? 'Scanning...' : 'Rescan network'),
               ),
             ),
           );
@@ -1005,12 +1404,17 @@ class _UsageStep extends StatelessWidget {
                 },
               ),
               const SizedBox(height: 8),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Cloud backup or always-on sync'),
-                subtitle: const Text('Turn this on for photo backup, NAS sync, or creator-style upload workflows.'),
-                value: scenario.cloudBackupEnabled,
-                onChanged: onCloudBackupChanged,
+              // Transparent Material so the tile's ink splash paints above
+              // the SpotlightCard's decorated background (debug assertion).
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Cloud backup or always-on sync'),
+                  subtitle: const Text('Turn this on for photo backup, NAS sync, or creator-style upload workflows.'),
+                  value: scenario.cloudBackupEnabled,
+                  onChanged: onCloudBackupChanged,
+                ),
               ),
             ],
           ),

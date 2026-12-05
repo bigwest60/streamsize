@@ -8,97 +8,270 @@ const _kPrimaryDownload =
 const _kFallbackDownload = 'https://proof.ovh.net/files/10Mb.dat';
 const _kPrimaryUpload = 'https://speed.cloudflare.com/__up';
 
+/// Lightweight HEAD probe used to verify the Cloudflare endpoint contract
+/// still holds before spending 30s of measurement traffic on it.
+const _kSmokeUrl = 'https://speed.cloudflare.com/__down?measId=0&bytes=0';
+
 /// Measures real download/upload throughput against Cloudflare's speed test
 /// endpoints. Returns Mbps as a plain double, or null on any error
 /// (timeout, VPN, captive portal, HTTP error).
 class SpeedTestService {
   /// Provide [client] in tests to avoid real network calls and skip isolates.
-  SpeedTestService({http.Client? client}) : _testClient = client;
+  SpeedTestService({
+    http.Client? client,
+    this.uploadRecoveryTimeout = const Duration(seconds: 15),
+  }) : _testClient = client;
 
   final http.Client? _testClient;
 
-  Future<double?> measureDownload() {
+  /// Bound for the single upload recovery attempt made after a failed probe.
+  final Duration uploadRecoveryTimeout;
+
+  /// Session-cached smoke-test success for the Cloudflare primary endpoint.
+  /// Only successes are cached; transient failures (offline, timeout) are
+  /// retried on the next measurement.
+  bool? _primaryEndpointOk;
+  bool _lastSmokeFailed = false;
+  Future<bool>? _smokeInFlight;
+
+  /// True when the most recent smoke test confirmed the primary endpoint is
+  /// down. Callers can use this to show a specific "endpoint unavailable"
+  /// message instead of a generic failure.
+  bool get primaryEndpointUnavailable => _lastSmokeFailed;
+
+  /// GET request against the primary endpoint; caches success for the
+  /// session. Uses GET (not HEAD) so the probe matches the endpoint's real
+  /// request contract — a proxy that rejects HEAD must not be treated as
+  /// proof the endpoint is down. Concurrent callers share one in-flight
+  /// probe, so download and upload can't reach divergent conclusions and a
+  /// stale failure can't override a cached success.
+  Future<bool> _smokeTest(http.Client client) {
+    if (_primaryEndpointOk == true) return Future.value(true);
+    return _joinSmokeProbe(() => _runSmokeTest(client));
+  }
+
+  /// Runs the smoke test with a short-lived client (isolate path).
+  Future<bool> _smokeTestEphemeral() {
+    if (_primaryEndpointOk == true) return Future.value(true);
+    final client = http.Client();
+    if (_smokeInFlight != null) {
+      // Another probe is already running; don't leak our client.
+      client.close();
+      return _smokeInFlight!;
+    }
+    return _joinSmokeProbe(() async {
+      try {
+        return await _runSmokeTest(client);
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  Future<bool> _joinSmokeProbe(Future<bool> Function() start) {
+    final inFlight = _smokeInFlight ??=
+        start().whenComplete(() => _smokeInFlight = null);
+    return inFlight;
+  }
+
+  Future<bool> _runSmokeTest(http.Client client) async {
+    try {
+      final request = http.Request('GET', Uri.parse(_kSmokeUrl));
+      // Bound the entire probe — headers and body stream — so a server that
+      // sends headers but never completes can't hang the speed test.
+      final statusCode = await (() async {
+        final response = await client.send(request);
+        await response.stream.drain<void>();
+        return response.statusCode;
+      }()).timeout(const Duration(seconds: 5));
+      if (statusCode == 200) {
+        _primaryEndpointOk = true;
+        _lastSmokeFailed = false;
+        return true;
+      }
+      debugPrint(
+          'SpeedTestService: endpoint smoke-test failed: $statusCode');
+    } catch (e) {
+      debugPrint('SpeedTestService: endpoint smoke-test failed: $e');
+    }
+    _lastSmokeFailed = true;
+    return false;
+  }
+
+  Future<double?> measureDownload() async {
     final client = _testClient;
     if (client != null) {
       // In tests: run directly with injected client, no isolate.
-      return _downloadWithClient(client, _kPrimaryDownload, _kFallbackDownload);
+      final primaryOk = await _smokeTest(client);
+      return _downloadWithClient(client, _kPrimaryDownload, _kFallbackDownload,
+          usePrimary: primaryOk);
     }
-    return compute(_downloadIsolate, null)
+    final primaryOk = await _smokeTestEphemeral();
+    return compute(_downloadIsolate, primaryOk)
         .timeout(const Duration(seconds: 30), onTimeout: () => null)
         .catchError((_) => null as double?);
   }
 
-  Future<double?> measureUpload() {
+  Future<double?> measureUpload() async {
     final client = _testClient;
     if (client != null) {
-      return _uploadWithClient(client, _kPrimaryUpload);
+      final primaryOk = await _smokeTest(client);
+      return _uploadWithClient(client, _kPrimaryUpload,
+          usePrimary: primaryOk, recoveryTimeout: uploadRecoveryTimeout);
     }
-    return compute(_uploadIsolate, null)
+    final primaryOk = await _smokeTestEphemeral();
+    return compute(_uploadIsolate, primaryOk)
         .timeout(const Duration(seconds: 30), onTimeout: () => null)
         .catchError((_) => null as double?);
   }
 }
 
-// -- Isolate entry points: top-level functions; create their own http.Client. --
+// -- Isolate entry points: top-level functions; create their own http.Client
+// and always close it so sockets/file handles don't leak. --
 
-Future<double?> _downloadIsolate(void _) =>
-    _downloadWithClient(http.Client(), _kPrimaryDownload, _kFallbackDownload);
+Future<double?> _downloadIsolate(bool usePrimary) async {
+  final client = http.Client();
+  try {
+    return await _downloadWithClient(
+        client, _kPrimaryDownload, _kFallbackDownload,
+        usePrimary: usePrimary);
+  } finally {
+    client.close();
+  }
+}
 
-Future<double?> _uploadIsolate(void _) =>
-    _uploadWithClient(http.Client(), _kPrimaryUpload);
+Future<double?> _uploadIsolate(bool usePrimary) async {
+  final client = http.Client();
+  try {
+    return await _uploadWithClient(client, _kPrimaryUpload,
+        usePrimary: usePrimary);
+  } finally {
+    client.close();
+  }
+}
 
 // -- Shared measurement logic --
 
 /// Runs 3 parallel download requests using StreamedResponse.
 /// Skips the first 20% of bytes received (TCP slow-start avoidance).
-/// Returns median Mbps across successful requests; null if <2 succeed.
+/// Returns the median Mbps across successful requests; if fewer than 2
+/// primary requests succeed, the fallback URL is tried once. Returns null
+/// only when no request succeeds.
 Future<double?> _downloadWithClient(
-    http.Client client, String primary, String fallback) async {
-  Future<double?> singleRequest(String url) async {
+    http.Client client, String primary, String fallback,
+    {bool usePrimary = true}) async {
+  Future<double?> singleRequest(String url,
+      {bool Function()? cancelRequested,
+      void Function(StreamSubscription<List<int>> sub)?
+          onSubscription}) async {
     try {
       final request = http.Request('GET', Uri.parse(url));
       final response = await client.send(request);
+      if (cancelRequested != null && cancelRequested()) {
+        // Timed out before the body was consumed: cancel the response
+        // stream so it can't keep consuming bandwidth while the fallback
+        // is measured.
+        await response.stream.listen(null).cancel();
+        return null;
+      }
       if (response.statusCode != 200) return null;
 
       final contentLength = response.contentLength ?? 10 * 1024 * 1024;
       final skipBytes = (contentLength * 0.2).toInt();
-      int totalReceived = 0;
-      int measuredBytes = 0;
+      var totalReceived = 0;
+      var measuredBytes = 0;
       DateTime? startTime;
 
-      await for (final chunk in response.stream) {
-        totalReceived += chunk.length;
-        if (totalReceived > skipBytes) {
-          startTime ??= DateTime.now();
-          final alreadyCounted = measuredBytes;
-          measuredBytes += chunk.length;
-          if (alreadyCounted == 0 && totalReceived > skipBytes) {
-            // Credit only the bytes past the skip threshold in this chunk.
-            measuredBytes = totalReceived - skipBytes;
+      final completer = Completer<double?>();
+      late final StreamSubscription<List<int>> sub;
+      sub = response.stream.listen(
+        (chunk) {
+          totalReceived += chunk.length;
+          if (totalReceived > skipBytes) {
+            startTime ??= DateTime.now();
+            final alreadyCounted = measuredBytes;
+            measuredBytes += chunk.length;
+            if (alreadyCounted == 0 && totalReceived > skipBytes) {
+              // Credit only the bytes past the skip threshold in this chunk.
+              measuredBytes = totalReceived - skipBytes;
+            }
           }
-        }
-      }
-
-      if (startTime == null || measuredBytes == 0) return null;
-      final elapsedMs = DateTime.now().difference(startTime).inMilliseconds;
-      if (elapsedMs <= 0) return null;
-      return (measuredBytes * 8) / (elapsedMs / 1000) / 1e6;
+        },
+        onDone: () {
+          if (completer.isCompleted) return;
+          final start = startTime;
+          if (start == null || measuredBytes == 0) {
+            completer.complete(null);
+            return;
+          }
+          final elapsedMs =
+              DateTime.now().difference(start).inMilliseconds;
+          completer.complete(elapsedMs <= 0
+              ? null
+              : (measuredBytes * 8) / (elapsedMs / 1000) / 1e6);
+        },
+        onError: (Object _) {
+          if (!completer.isCompleted) completer.complete(null);
+        },
+        cancelOnError: true,
+      );
+      onSubscription?.call(sub);
+      return await completer.future;
     } catch (_) {
       return null;
     }
   }
 
-  // Try primary; fall back on failure.
-  final results = await Future.wait(
-    [
-      singleRequest(primary),
-      singleRequest(primary),
-      singleRequest(primary),
-    ],
-    eagerError: false,
-  );
+  // Try primary; fall back on failure. When the smoke probe flagged primary
+  // down, the probe is still a different request shape and can be wrong
+  // (e.g. a proxy that rejects it), so demote primary to a single bounded
+  // recovery attempt instead of skipping it entirely.
+  final results = <double?>[];
+  if (usePrimary) {
+    results.addAll(await Future.wait(
+      [
+        singleRequest(primary),
+        singleRequest(primary),
+        singleRequest(primary),
+      ],
+      eagerError: false,
+    ));
+  } else {
+    // The probe failed, but it's only advisory: make one bounded attempt
+    // at the real endpoint anyway (a proxy that rejects the probe request
+    // would otherwise suppress working measurements). On timeout, cancel
+    // the response stream so it can't keep consuming bandwidth while the
+    // fallback is measured.
+    var cancelRequested = false;
+    StreamSubscription<List<int>>? recoverySub;
+    try {
+      results.add(await singleRequest(
+        primary,
+        cancelRequested: () => cancelRequested,
+        onSubscription: (sub) {
+          recoverySub = sub;
+          if (cancelRequested) sub.cancel(); // Timed out while connecting.
+        },
+      ).timeout(const Duration(seconds: 8)));
+    } on TimeoutException {
+      // Cancel the active subscription immediately so a stalled stream
+      // can't consume bandwidth concurrently with the fallback measurement.
+      cancelRequested = true;
+      recoverySub?.cancel();
+    } catch (_) {
+      // Recovery attempt failed; fall through to the fallback URL.
+    }
+  }
 
   final valid = results.whereType<double>().toList();
+
+  if (!usePrimary && valid.isNotEmpty) {
+    // The bounded recovery attempt against the real endpoint succeeded: the
+    // probe was wrong. Return this measurement immediately — waiting on the
+    // fallback could stall and let the outer timeout discard a good result.
+    valid.sort();
+    return valid[valid.length ~/ 2];
+  }
 
   if (valid.length < 2) {
     // Primary failed or insufficient; try fallback once.
@@ -114,7 +287,9 @@ Future<double?> _downloadWithClient(
 /// Sends 3 parallel 5 MB POSTs and measures upload throughput.
 /// Returns median Mbps; null if all requests fail.
 /// Note: no upload fallback URL — Cloudflare failure returns null.
-Future<double?> _uploadWithClient(http.Client client, String url) async {
+Future<double?> _uploadWithClient(http.Client client, String url,
+    {bool usePrimary = true,
+    Duration recoveryTimeout = const Duration(seconds: 15)}) async {
   final payload = Uint8List(5 * 1024 * 1024); // 5 MB of zeros
 
   Future<double?> singleUpload() async {
@@ -137,6 +312,15 @@ Future<double?> _uploadWithClient(http.Client client, String url) async {
     } catch (_) {
       return null;
     }
+  }
+
+  if (!usePrimary) {
+    // The probe flagged the endpoint down, but it is a different request
+    // contract and can be wrong (e.g. a proxy that rejects it). There is no
+    // upload fallback URL, so make one bounded attempt at the real request
+    // before giving up — the actual measurement is authoritative.
+    return await singleUpload()
+        .timeout(recoveryTimeout, onTimeout: () => null);
   }
 
   final results = await Future.wait(
