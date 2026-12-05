@@ -17,6 +17,11 @@ String? savingsSummaryLine(SavingsEstimate? savings) {
         '${savings.recommendedDownloadMbps} Mbps: ~\$${_money(savings.estimatedMonthlySavings)}/mo '
         '(~\$${_money(savings.estimatedAnnualSavings)}/yr) - estimate based on typical ISP tier pricing.';
   }
+  if (savings.downgradeBlockedByUpload) {
+    return 'Your ${savings.currentDownloadMbps} Mbps plan may cost more than your household needs, '
+        'but cheaper tiers often pair with lower upload speeds than your home uses - '
+        'verify the upload speed of any cheaper plan before switching.';
+  }
   if (savings.needsUpgrade) {
     return 'Your current ${savings.currentDownloadMbps} Mbps plan may be undersized: '
         'about ${savings.recommendedDownloadMbps} Mbps fits your household.';

@@ -104,6 +104,7 @@ void main() {
         const CurrentPlan(downloadMbps: 1000, monthlyPrice: 80),
       );
       expect(savings.isOverpaying, isTrue);
+      expect(savings.downgradeBlockedByUpload, isFalse);
       // 1000 -> 500 -> 300 = 2 tier steps x $15 = $30/mo.
       expect(savings.estimatedMonthlySavings, 30);
       expect(savings.estimatedAnnualSavings, 360);
@@ -124,6 +125,9 @@ void main() {
       );
       expect(savings.estimatedMonthlySavings, 0);
       expect(savings.isOverpaying, isFalse);
+      // The blocked-downgrade state must be distinguishable from a plan
+      // that is genuinely right-sized.
+      expect(savings.downgradeBlockedByUpload, isTrue);
     });
 
     test('maps arbitrary advertised speeds onto the tier ladder', () {

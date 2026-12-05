@@ -101,8 +101,15 @@ class RecommendationEngine {
       _uploadDemandMbps(scenario, _detectedCountsOf(scenario)),
     );
     final recommendedUploadCapacity = _uploadCapacityForDownloadTier(recommendedTier);
+    // The ladder's upload pairing is an assumption about typical ISP plans,
+    // not a fact about any specific offer: a real 300 Mbps plan may pair
+    // with far less upload. When the gate blocks a downgrade we surface
+    // that instead of claiming either savings or a right-sized plan, so the
+    // user knows to verify a cheaper plan's upload before switching.
+    final uploadBlocksDownsize =
+        stepsDown > 0 && recommendedUploadCapacity < requiredUpload;
     var monthlySavings = 0.0;
-    if (stepsDown > 0 && recommendedUploadCapacity >= requiredUpload) {
+    if (stepsDown > 0 && !uploadBlocksDownsize) {
       monthlySavings = stepsDown * assumptions.typicalMonthlyPriceDeltaPerTierStep;
       if (monthlySavings > currentPlan.monthlyPrice) {
         monthlySavings = currentPlan.monthlyPrice;
@@ -113,6 +120,7 @@ class RecommendationEngine {
       currentDownloadMbps: currentPlan.downloadMbps,
       currentMonthlyPrice: currentPlan.monthlyPrice,
       estimatedMonthlySavings: monthlySavings,
+      downgradeBlockedByUpload: uploadBlocksDownsize,
     );
   }
 

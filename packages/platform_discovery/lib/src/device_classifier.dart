@@ -62,6 +62,13 @@ DetectedDevice classifyDevice(String serviceName) {
 /// host into different categories (e.g. `_airplay` → tv vs `_raop` →
 /// smartHome). Keeps the first record per host name, matched
 /// case-insensitively.
+///
+/// Limitation: this matches on the advertised host name, not a resolved
+/// device identity (IP address). Two services of one device that use
+/// different host names (e.g. Sonos on `_sonos` vs its AirPlay name) are
+/// not collapsed, and two distinct devices sharing a host name would be.
+/// Full identity dedup requires A/AAAA resolution on both discovery paths
+/// (including the native Swift plugin) — see TODOS.md.
 List<DetectedDevice> deduplicateDevices(Iterable<DetectedDevice> devices) {
   final seen = <String>{};
   final result = <DetectedDevice>[];

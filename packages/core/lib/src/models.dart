@@ -213,6 +213,7 @@ class SavingsEstimate {
     required this.currentDownloadMbps,
     required this.currentMonthlyPrice,
     required this.estimatedMonthlySavings,
+    this.downgradeBlockedByUpload = false,
   });
 
   final int recommendedDownloadMbps;
@@ -222,6 +223,13 @@ class SavingsEstimate {
   /// Estimated monthly saving from downsizing. Zero when the current plan
   /// already matches or undershoots the recommendation.
   final double estimatedMonthlySavings;
+
+  /// True when the current plan is above the recommended tier (so a
+  /// downgrade would likely cost less) but the cheaper tier's *assumed*
+  /// upload capacity does not cover the household's upload demand. In that
+  /// case no saving is claimed: the user should verify a cheaper plan's
+  /// upload speed before switching.
+  final bool downgradeBlockedByUpload;
 
   double get estimatedAnnualSavings => estimatedMonthlySavings * 12;
 

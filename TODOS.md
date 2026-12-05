@@ -124,3 +124,23 @@ and skip to fallback. OVH fallback has a stable URL contract (documented resourc
 </details>
 
 ---
+
+---
+
+## Resolved-identity mDNS deduplication
+
+**What:** Deduplicate discovered devices by resolved identity (IP address via
+A/AAAA records) instead of advertised host name, on both the pure-Dart
+fallback and the native macOS Swift plugin.
+
+**Why:** Host-name dedup (current) collapses a device advertising multiple
+service types only when the host names match. A Sonos player advertising
+`_sonos` as "Sonos-Kitchen" and `_airplay` as "Kitchen" is still counted
+twice; two distinct devices sharing a host name would be collapsed into one.
+Identifying devices by resolved IP would fix both directions, but requires
+extra PTR→A lookups (latency within the 6s scan deadline) and native changes
+to the Swift plugin.
+
+**Where:** `packages/platform_discovery/lib/src/device_classifier.dart`
+(`deduplicateDevices`), `dart_mdns_discovery_service.dart`,
+`mdns_discovery_service.dart`, `macos/Runner/StreamsizePlugin.swift`.

@@ -166,8 +166,10 @@ class UsageStep extends StatelessWidget {
   }
 }
 
-/// Common residential download tiers offered for the "current plan" question.
-const List<int> kCurrentPlanTierOptions = [100, 300, 500, 1000, 2000];
+/// Common residential download tiers offered for the "current plan"
+/// question. Includes widely advertised non-round tiers (50, 200, 940)
+/// so users are not forced to misreport their plan as a rounder number.
+const List<int> kCurrentPlanTierOptions = [50, 100, 200, 300, 500, 940, 1000, 2000, 5000];
 
 /// Optional "what do you pay for today?" card. When both the tier and the
 /// monthly price are provided, the results screen can estimate savings.

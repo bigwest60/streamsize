@@ -103,6 +103,21 @@ void main() {
       );
       expect(find.text('Your current plan may be undersized'), findsOneWidget);
     });
+
+    testWidgets('shows upload caveat instead of right-sized when downgrade is blocked', (tester) async {
+      await _pumpResults(
+        tester,
+        savings: const SavingsEstimate(
+          recommendedDownloadMbps: 300,
+          currentDownloadMbps: 1000,
+          currentMonthlyPrice: 80,
+          estimatedMonthlySavings: 0,
+          downgradeBlockedByUpload: true,
+        ),
+      );
+      expect(find.text('Check upload speed before downsizing'), findsOneWidget);
+      expect(find.text('Your plan looks right-sized'), findsNothing);
+    });
   });
 
   group('ResultsStep calibration note', () {
@@ -192,6 +207,19 @@ void main() {
         estimatedMonthlySavings: 0,
       );
       expect(savingsSummaryLine(savings), contains('right-sized'));
+    });
+
+    test('savingsSummaryLine qualifies a blocked downgrade', () {
+      const savings = SavingsEstimate(
+        recommendedDownloadMbps: 300,
+        currentDownloadMbps: 1000,
+        currentMonthlyPrice: 80,
+        estimatedMonthlySavings: 0,
+        downgradeBlockedByUpload: true,
+      );
+      final line = savingsSummaryLine(savings)!;
+      expect(line, contains('verify the upload speed'));
+      expect(line, isNot(contains('Estimated savings')));
     });
 
     test('pdf generation succeeds with a savings estimate', () async {

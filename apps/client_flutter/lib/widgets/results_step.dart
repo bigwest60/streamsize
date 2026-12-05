@@ -296,6 +296,12 @@ class _SavingsBanner extends StatelessWidget {
           'You may be overpaying',
           'You pay \$${_money(s.currentMonthlyPrice)}/mo for ${s.currentDownloadMbps} Mbps, but about ${s.recommendedDownloadMbps} Mbps fits your household. Estimated saving: \$${_money(s.estimatedMonthlySavings)}/mo (\$${_money(s.estimatedAnnualSavings)}/yr), based on typical ISP tier pricing.',
         ),
+      var s when s.downgradeBlockedByUpload => (
+          Icons.help_outline_rounded,
+          const Color(0xFFE09A3E),
+          'Check upload speed before downsizing',
+          'Your ${s.currentDownloadMbps} Mbps plan may cost more than your household needs, but cheaper tiers often pair with lower upload speeds than your home uses (cameras, calls, backups). Verify the upload speed of any cheaper plan before switching.',
+        ),
       var s when s.needsUpgrade => (
           Icons.arrow_upward_rounded,
           const Color(0xFFE09A3E),
