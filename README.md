@@ -31,7 +31,7 @@ Today, the project is best described as:
 Current reality:
 - the app UI is in place
 - the recommendation engine is working
-- the network discovery layer is currently mocked
+- real mDNS device discovery works on macOS, Windows, and Linux
 - macOS/desktop development is the most mature path right now
 - mobile support is planned, but not yet ready for public production claims
 
@@ -54,17 +54,20 @@ Streamsize is intended to give users a clearer and more honest recommendation.
 
 - guided onboarding flow
 - desktop-first Flutter interface
-- sample device scan review step
+- real local network device scan (mDNS) with a cached-results fast path
 - household peak-usage questionnaire
 - recommended download/upload plan tiers
 - plain-English explanation of the recommendation
+- **savings estimate** — tell the app what you pay today and it estimates whether you are overpaying, right-sized, or undersized
+- **speed-test calibration** — an optional measured speed is factored into the recommendation's confidence and explains whether your current line is the bottleneck
+- **transparent assumptions** — every number in the model is documented and shown in a "Why these numbers?" card
+- shareable and exportable results (text share + PDF)
 
 ## Planned roadmap
 
 ### Near term
-- replace the mock discovery service with real local network discovery on desktop
 - improve the recommendation model and confidence scoring
-- make results easier to share/export
+- persist the optional current-plan answer across restarts
 - improve accessibility and platform polish
 - expand mDNS service-type coverage on the Windows/Linux Dart fallback
 
@@ -191,7 +194,9 @@ dart analyze
 
 ## How recommendations work right now
 
-The current MVP uses a transparent rules-based model.
+The current MVP uses a transparent rules-based model. Every number it uses
+lives in a documented `BandwidthAssumptions` class in `packages/core`, and
+the results screen exposes them all in a "Why these numbers?" card.
 
 Examples of inputs include:
 - number of simultaneous 4K streams
@@ -208,6 +213,8 @@ The engine then:
 - estimates peak upload demand
 - adds headroom
 - normalizes the result into common plan tiers
+- optionally calibrates confidence and narrative with a measured speed test
+- optionally estimates savings against the plan you say you pay for today
 
 This is intentionally simple and explainable.
 
@@ -236,30 +243,6 @@ Please keep contributions aligned with the project goals:
 - privacy-first local processing
 - clear and explainable logic
 - practical cross-platform support
-
-## Suggested first public GitHub setup
-
-When publishing this repository, I recommend:
-- repository name: `streamsize`
-- visibility: public
-- description: `Open source app to estimate the right home internet speed for real household usage`
-- topics: `flutter`, `dart`, `networking`, `bandwidth`, `internet`, `cross-platform`, `opensource`
-
-## Recommended first release wording
-
-Use wording like this in GitHub and the README:
-
-> Streamsize is an early open source MVP for helping households estimate the internet speed they actually need. It is currently desktop-first, with mobile support planned.
-
-## What to do next before or after publishing
-
-Recommended next improvements:
-- real desktop network discovery
-- screenshots in the README
-- GitHub Issues enabled
-- GitHub Discussions enabled
-- contribution and issue templates
-- first tagged release once discovery is real
 
 ## License
 

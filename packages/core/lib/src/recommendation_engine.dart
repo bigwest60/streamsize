@@ -1,7 +1,25 @@
+import 'bandwidth_assumptions.dart';
 import 'models.dart';
 
+/// Transparent, rules-based plan recommendation engine.
+///
+/// All numeric constants live in [BandwidthAssumptions] so the model stays
+/// auditable; no magic numbers appear inside the calculations below.
 class RecommendationEngine {
-  PlanRecommendation buildRecommendation(HouseholdScenario scenario) {
+  const RecommendationEngine({this.assumptions = const BandwidthAssumptions()});
+
+  final BandwidthAssumptions assumptions;
+
+  /// Builds the plan recommendation for [scenario].
+  ///
+  /// When [measuredDownloadMbps] is provided (e.g. from an in-app speed
+  /// test), it is treated as strong evidence about the user's actual line:
+  /// it is surfaced as a reason and raises the recommendation confidence,
+  /// because a measurement beats a declaration.
+  PlanRecommendation buildRecommendation(
+    HouseholdScenario scenario, {
+    double? measuredDownloadMbps,
+  }) {
     final detectedCounts = <DeviceCategory, int>{};
     final maxConfidenceByCategory = <DeviceCategory, ConfidenceScore>{};
     for (final device in scenario.devices) {
@@ -13,36 +31,92 @@ class RecommendationEngine {
       }
     }
 
+    final a = assumptions;
     final downloadDemand =
-        (scenario.simultaneous4kStreams * 25) +
-        (scenario.simultaneousHdStreams * 8) +
-        (scenario.simultaneousVideoCalls * 6) +
-        (scenario.remoteWorkers * 10) +
-        (scenario.onlineGamers * 3) +
+        (scenario.simultaneous4kStreams * a.stream4kDownloadMbps) +
+        (scenario.simultaneousHdStreams * a.streamHdDownloadMbps) +
+        (scenario.simultaneousVideoCalls * a.videoCallDownloadMbps) +
+        (scenario.remoteWorkers * a.remoteWorkerDownloadMbps) +
+        (scenario.onlineGamers * a.gamerDownloadMbps) +
         _downloadHabitLoad(scenario.largeDownloadHabit) +
         _deviceBaselineDownloadWeighted(maxConfidenceByCategory, detectedCounts) +
-        _homeProfileDownload(scenario.homeProfile) +
-        _concurrencyOverhead(scenario);
+        a.homeProfileDownloadMbps(scenario.homeProfile) +
+        a.concurrencyOverheadMbps(
+          streams4k: scenario.simultaneous4kStreams,
+          streamsHd: scenario.simultaneousHdStreams,
+          videoCalls: scenario.simultaneousVideoCalls,
+          remoteWorkers: scenario.remoteWorkers,
+          gamers: scenario.onlineGamers,
+        );
 
     final uploadDemand =
-        (scenario.simultaneousVideoCalls * 4) +
-        (scenario.remoteWorkers * 5) +
+        (scenario.simultaneousVideoCalls * a.videoCallUploadMbps) +
+        (scenario.remoteWorkers * a.remoteWorkerUploadMbps) +
         _cameraUploadLoad(scenario.devices, scenario.securityCameraCount) +
-        (scenario.cloudBackupEnabled ? 20 : 0) +
-        (detectedCounts[DeviceCategory.nas] ?? 0) * 5 +
-        _homeProfileUpload(scenario.homeProfile);
+        (scenario.cloudBackupEnabled ? a.cloudBackupUploadMbps : 0) +
+        (detectedCounts[DeviceCategory.nas] ?? 0) * a.nasUploadMbps +
+        a.homeProfileUploadMbps(scenario.homeProfile);
 
     final normalizedDownload = _normalizeDownload(_withHeadroom(downloadDemand));
     final normalizedUpload = _normalizeUpload(_withHeadroom(uploadDemand));
+
+    final hasMeasuredSpeed = measuredDownloadMbps != null && measuredDownloadMbps > 0;
+    final reasons = _buildReasons(scenario, detectedCounts, maxConfidenceByCategory);
+    if (measuredDownloadMbps != null && measuredDownloadMbps > 0) {
+      reasons.insert(
+        0,
+        'Measured ~${measuredDownloadMbps.round()} Mbps on your current connection '
+        '(speed test — stronger evidence than device counts alone)',
+      );
+    }
 
     return PlanRecommendation(
       downloadMbps: normalizedDownload,
       uploadMbps: normalizedUpload,
       planLabel: '${normalizedDownload}/${normalizedUpload}',
       summary: _summary(normalizedDownload, normalizedUpload),
-      reasons: _buildReasons(scenario, detectedCounts, maxConfidenceByCategory),
-      confidence: _confidenceFor(scenario),
+      reasons: reasons,
+      confidence: _confidenceFor(scenario, hasMeasuredSpeed: hasMeasuredSpeed),
     );
+  }
+
+  /// Estimates the financial impact of moving from [currentPlan] to the
+  /// recommended tier.
+  ///
+  /// Savings use [BandwidthAssumptions.typicalMonthlyPriceDeltaPerTierStep]
+  /// per tier step between the two tiers and are capped at the user's
+  /// current monthly price, so the estimate can never exceed what they pay.
+  SavingsEstimate estimateSavings(
+    HouseholdScenario scenario,
+    CurrentPlan currentPlan, {
+    double? measuredDownloadMbps,
+  }) {
+    final recommendation =
+        buildRecommendation(scenario, measuredDownloadMbps: measuredDownloadMbps);
+    final currentTier = _tierIndexFor(BandwidthAssumptions.downloadTiers, currentPlan.downloadMbps);
+    final recommendedTier =
+        _tierIndexFor(BandwidthAssumptions.downloadTiers, recommendation.downloadMbps);
+    final stepsDown = currentTier - recommendedTier;
+    var monthlySavings = 0.0;
+    if (stepsDown > 0) {
+      monthlySavings = stepsDown * assumptions.typicalMonthlyPriceDeltaPerTierStep;
+      if (monthlySavings > currentPlan.monthlyPrice) {
+        monthlySavings = currentPlan.monthlyPrice;
+      }
+    }
+    return SavingsEstimate(
+      recommendedDownloadMbps: recommendation.downloadMbps,
+      currentDownloadMbps: currentPlan.downloadMbps,
+      currentMonthlyPrice: currentPlan.monthlyPrice,
+      estimatedMonthlySavings: monthlySavings,
+    );
+  }
+
+  /// Maps an arbitrary advertised speed to its position in the tier ladder
+  /// (e.g. 940 Mbps advertises as the 1000 Mbps tier).
+  static int _tierIndexFor(List<int> tiers, int mbps) {
+    final index = tiers.indexWhere((tier) => mbps <= tier);
+    return index < 0 ? tiers.length - 1 : index;
   }
 
   int _deviceBaselineDownloadWeighted(
@@ -65,44 +139,10 @@ class RecommendationEngine {
       case LargeDownloadHabit.rarely:
         return 0;
       case LargeDownloadHabit.weekly:
-        return 25;
+        return assumptions.largeDownloadWeeklyMbps;
       case LargeDownloadHabit.daily:
-        return 75;
+        return assumptions.largeDownloadDailyMbps;
     }
-  }
-
-  int _homeProfileDownload(HomeProfile profile) {
-    switch (profile) {
-      case HomeProfile.small:
-        return 10;
-      case HomeProfile.medium:
-        return 25;
-      case HomeProfile.large:
-        return 50;
-    }
-  }
-
-  int _homeProfileUpload(HomeProfile profile) {
-    switch (profile) {
-      case HomeProfile.small:
-        return 5;
-      case HomeProfile.medium:
-        return 10;
-      case HomeProfile.large:
-        return 20;
-    }
-  }
-
-  int _concurrencyOverhead(HouseholdScenario scenario) {
-    final activeStreams = scenario.simultaneous4kStreams +
-        scenario.simultaneousHdStreams +
-        scenario.simultaneousVideoCalls +
-        scenario.remoteWorkers +
-        scenario.onlineGamers;
-    if (activeStreams <= 2) return 0;
-    if (activeStreams <= 5) return 10;
-    if (activeStreams <= 8) return 20;
-    return 30;
   }
 
   int _cameraUploadLoad(List<DetectedDevice> devices, int declaredCount) {
@@ -122,16 +162,16 @@ class RecommendationEngine {
         (profile.mbpsForConfidence(ConfidenceScore.medium) * declaredOnlyCount);
   }
 
-  int _withHeadroom(int value) => (value * 1.3).ceil();
+  int _withHeadroom(int value) => (value * assumptions.headroomFactor).ceil();
 
   int _normalizeDownload(int value) {
-    const tiers = [100, 300, 500, 1000, 2000, 5000, 10000];
-    return tiers.firstWhere((tier) => value <= tier, orElse: () => 10000);
+    const tiers = BandwidthAssumptions.downloadTiers;
+    return tiers.firstWhere((tier) => value <= tier, orElse: () => tiers.last);
   }
 
   int _normalizeUpload(int value) {
-    const tiers = [20, 50, 100, 200, 500, 1000];
-    return tiers.firstWhere((tier) => value <= tier, orElse: () => 1000);
+    const tiers = BandwidthAssumptions.uploadTiers;
+    return tiers.firstWhere((tier) => value <= tier, orElse: () => tiers.last);
   }
 
   String _summary(int down, int up) {
@@ -152,25 +192,32 @@ class RecommendationEngine {
     Map<DeviceCategory, int> counts,
     Map<DeviceCategory, ConfidenceScore> maxConfidenceByCategory,
   ) {
-    final concurrencyOverhead = _concurrencyOverhead(scenario);
+    final a = assumptions;
+    final concurrencyOverhead = a.concurrencyOverheadMbps(
+      streams4k: scenario.simultaneous4kStreams,
+      streamsHd: scenario.simultaneousHdStreams,
+      videoCalls: scenario.simultaneousVideoCalls,
+      remoteWorkers: scenario.remoteWorkers,
+      gamers: scenario.onlineGamers,
+    );
     final effectiveCameraCount = (counts[DeviceCategory.camera] ?? 0) > scenario.securityCameraCount
         ? counts[DeviceCategory.camera]!
         : scenario.securityCameraCount;
     return [
       if (scenario.simultaneous4kStreams > 0)
-        '${scenario.simultaneous4kStreams} simultaneous 4K stream${scenario.simultaneous4kStreams != 1 ? "s" : ""} (25 Mbps each)',
+        '${scenario.simultaneous4kStreams} simultaneous 4K stream${scenario.simultaneous4kStreams != 1 ? "s" : ""} (${a.stream4kDownloadMbps} Mbps each)',
       if (scenario.simultaneousHdStreams > 0)
-        '${scenario.simultaneousHdStreams} simultaneous HD stream${scenario.simultaneousHdStreams != 1 ? "s" : ""} (8 Mbps each)',
+        '${scenario.simultaneousHdStreams} simultaneous HD stream${scenario.simultaneousHdStreams != 1 ? "s" : ""} (${a.streamHdDownloadMbps} Mbps each)',
       if (scenario.simultaneousVideoCalls > 0)
-        '${scenario.simultaneousVideoCalls} live video call${scenario.simultaneousVideoCalls != 1 ? "s" : ""} (6 Mbps down / 4 Mbps up)',
+        '${scenario.simultaneousVideoCalls} live video call${scenario.simultaneousVideoCalls != 1 ? "s" : ""} (${a.videoCallDownloadMbps} Mbps down / ${a.videoCallUploadMbps} Mbps up)',
       if (scenario.remoteWorkers > 0)
-        '${scenario.remoteWorkers} remote worker${scenario.remoteWorkers != 1 ? "s" : ""} (10 Mbps each)',
+        '${scenario.remoteWorkers} remote worker${scenario.remoteWorkers != 1 ? "s" : ""} (${a.remoteWorkerDownloadMbps} Mbps each)',
       if (scenario.onlineGamers > 0)
-        '${scenario.onlineGamers} online gamer${scenario.onlineGamers != 1 ? "s" : ""} (3 Mbps each)',
+        '${scenario.onlineGamers} online gamer${scenario.onlineGamers != 1 ? "s" : ""} (${a.gamerDownloadMbps} Mbps each)',
       if (effectiveCameraCount > 0)
         '$effectiveCameraCount security camera${effectiveCameraCount != 1 ? "s" : ""} uploading footage',
       if (scenario.cloudBackupEnabled)
-        'Cloud backup upload headroom included (20 Mbps)',
+        'Cloud backup upload headroom included (${a.cloudBackupUploadMbps} Mbps)',
       '${scenario.devices.length} device${scenario.devices.length != 1 ? "s" : ""} on the network',
       if ((counts[DeviceCategory.tv] ?? 0) > 0)
         '${counts[DeviceCategory.tv]} TV/streamer${(counts[DeviceCategory.tv]) != 1 ? "s" : ""} (${_confidenceLabel(maxConfidenceByCategory[DeviceCategory.tv])} ${DeviceCategory.tv.bandwidthProfile.mbpsForConfidence(maxConfidenceByCategory[DeviceCategory.tv] ?? ConfidenceScore.medium)} Mbps each)',
@@ -192,7 +239,10 @@ class RecommendationEngine {
     }
   }
 
-  ConfidenceScore _confidenceFor(HouseholdScenario scenario) {
+  ConfidenceScore _confidenceFor(
+    HouseholdScenario scenario, {
+    bool hasMeasuredSpeed = false,
+  }) {
     final highConfidenceDevices = scenario.devices.where((d) => d.confidence == ConfidenceScore.high).length;
     final totalDevices = scenario.devices.length;
     final ratio = totalDevices > 0 ? highConfidenceDevices / totalDevices : 0.0;
@@ -207,6 +257,12 @@ class RecommendationEngine {
         scenario.largeDownloadHabit != LargeDownloadHabit.rarely;
 
     if (totalDevices >= 4 && ratio >= 0.6 && hasExplicitUsage) {
+      return ConfidenceScore.high;
+    }
+    // A measured line speed is direct evidence about the household's actual
+    // connection, so it promotes a device-backed or usage-backed estimate to
+    // high confidence (a measurement beats a declaration).
+    if (hasMeasuredSpeed && (totalDevices >= 1 || hasExplicitUsage)) {
       return ConfidenceScore.high;
     }
     if (totalDevices >= 1 || hasExplicitUsage) {

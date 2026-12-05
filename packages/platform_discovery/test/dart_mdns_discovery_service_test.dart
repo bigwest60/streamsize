@@ -45,6 +45,36 @@ void main() {
       expect(d.confidence, ConfidenceScore.low);
     });
 
+    test('_rokus._tcp → tv / high (Roku player)', () {
+      final d = classifyDevice('RokuExpress._rokus._tcp.local');
+      expect(d.category, DeviceCategory.tv);
+      expect(d.confidence, ConfidenceScore.high);
+    });
+
+    test('_sonos._tcp → smartHome / high (Sonos speaker)', () {
+      final d = classifyDevice('KitchenSonos._sonos._tcp.local');
+      expect(d.category, DeviceCategory.smartHome);
+      expect(d.confidence, ConfidenceScore.high);
+    });
+
+    test('_ipp._tcp → printer / high', () {
+      final d = classifyDevice('OfficePrinter._ipp._tcp.local');
+      expect(d.category, DeviceCategory.printer);
+      expect(d.confidence, ConfidenceScore.high);
+    });
+
+    test('_printer._tcp → printer / high', () {
+      final d = classifyDevice('OldPrinter._printer._tcp.local');
+      expect(d.category, DeviceCategory.printer);
+      expect(d.confidence, ConfidenceScore.high);
+    });
+
+    test('_pdl-datastream._tcp → printer / high', () {
+      final d = classifyDevice('LaserJet._pdl-datastream._tcp.local');
+      expect(d.category, DeviceCategory.printer);
+      expect(d.confidence, ConfidenceScore.high);
+    });
+
     test('unknown service type → unknown / low', () {
       final d = classifyDevice('SomeDevice._http._tcp.local');
       expect(d.category, DeviceCategory.unknown);

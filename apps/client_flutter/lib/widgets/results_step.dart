@@ -14,6 +14,7 @@ class ResultsStep extends StatelessWidget {
     required this.onExportPdf,
     this.measuredDownloadMbps,
     this.measuredUploadMbps,
+    this.savings,
   });
 
   final PlanRecommendation recommendation;
@@ -21,6 +22,10 @@ class ResultsStep extends StatelessWidget {
   final bool isSpeedTesting;
   final double? measuredDownloadMbps;
   final double? measuredUploadMbps;
+
+  /// Estimated financial impact of the user's current plan, when the
+  /// optional current-plan question was answered. Null otherwise.
+  final SavingsEstimate? savings;
   final VoidCallback onRunSpeedTest;
   final VoidCallback onShareText;
   final VoidCallback onExportPdf;
@@ -148,6 +153,8 @@ class ResultsStep extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 16),
+        if (savings != null) _SavingsBanner(savings: savings!),
+        if (savings != null) const SizedBox(height: 16),
         // Speed test section
         SpotlightCard(
           title: 'Compare with your actual speed',
@@ -166,6 +173,11 @@ class ResultsStep extends StatelessWidget {
                   label: 'Upload',
                   recommended: recommendation.uploadMbps.toDouble(),
                   measured: measuredUploadMbps,
+                ),
+                const SizedBox(height: 12),
+                _CalibrationNote(
+                  measuredDownloadMbps: measuredDownloadMbps,
+                  recommendedDownloadMbps: recommendation.downloadMbps,
                 ),
                 const SizedBox(height: 12),
               ],
@@ -245,16 +257,205 @@ class ResultsStep extends StatelessWidget {
                 title: 'What you are not paying for',
                 icon: Icons.savings_outlined,
                 child: Text(
-                  shouldSkipGigabit
-                      ? 'Good news: this result suggests your home probably does not need a top-tier gigabit plan unless your usage grows or you want extra upload headroom.'
-                      : 'A faster tier looks justified here, but the recommendation is still sized to your real usage rather than the biggest plan on the price sheet.',
+                  savings != null && savings!.isOverpaying
+                      ? 'Good news: the estimate above shows what downsizing from ${savings!.currentDownloadMbps} Mbps could save you every year — money that stays in your pocket instead of buying speed you would not feel.'
+                      : shouldSkipGigabit
+                          ? 'Good news: this result suggests your home probably does not need a top-tier gigabit plan unless your usage grows or you want extra upload headroom.'
+                          : 'A faster tier looks justified here, but the recommendation is still sized to your real usage rather than the biggest plan on the price sheet.',
                   style: theme.textTheme.bodyLarge?.copyWith(height: 1.6),
                 ),
               ),
             ),
           ],
         ),
+        const SizedBox(height: 16),
+        const _AssumptionsCard(),
       ],
+    );
+  }
+}
+
+/// Formats a dollar amount without trailing ".0" for whole dollars.
+String _money(double value) =>
+    value == value.roundToDouble() ? value.toStringAsFixed(0) : value.toStringAsFixed(2);
+
+/// Green/amber banner comparing the user's current plan with the
+/// recommendation, shown when the optional current-plan question was answered.
+class _SavingsBanner extends StatelessWidget {
+  const _SavingsBanner({required this.savings});
+
+  final SavingsEstimate savings;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final (icon, color, title, body) = switch (savings) {
+      var s when s.isOverpaying => (
+          Icons.savings_rounded,
+          const Color(0xFF3FA56A),
+          'You may be overpaying',
+          'You pay \$${_money(s.currentMonthlyPrice)}/mo for ${s.currentDownloadMbps} Mbps, but about ${s.recommendedDownloadMbps} Mbps fits your household. Estimated saving: \$${_money(s.estimatedMonthlySavings)}/mo (\$${_money(s.estimatedAnnualSavings)}/yr), based on typical ISP tier pricing.',
+        ),
+      var s when s.needsUpgrade => (
+          Icons.arrow_upward_rounded,
+          const Color(0xFFE09A3E),
+          'Your current plan may be undersized',
+          'Your household peaks above your current ${s.currentDownloadMbps} Mbps plan. About ${s.recommendedDownloadMbps} Mbps would keep busy moments smooth.',
+        ),
+      _ => (
+          Icons.verified_rounded,
+          const Color(0xFF3FA56A),
+          'Your plan looks right-sized',
+          'Your current ${savings.currentDownloadMbps} Mbps plan matches what your household actually needs. Nothing to change — and nothing extra to pay for.',
+        ),
+    };
+
+    return Semantics(
+      label: '$title. $body',
+      container: true,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: color.withValues(alpha: 0.4)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, color: color),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 6),
+                  ExcludeSemantics(
+                    child: Text(body, style: theme.textTheme.bodyLarge?.copyWith(height: 1.5)),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One-line narrative comparing the measured line speed with the
+/// recommendation, shown after a speed test.
+class _CalibrationNote extends StatelessWidget {
+  const _CalibrationNote({
+    required this.measuredDownloadMbps,
+    required this.recommendedDownloadMbps,
+  });
+
+  final double? measuredDownloadMbps;
+  final int recommendedDownloadMbps;
+
+  @override
+  Widget build(BuildContext context) {
+    final measured = measuredDownloadMbps;
+    if (measured == null) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final (icon, color, text) = measured >= recommendedDownloadMbps
+        ? (
+            Icons.check_circle_outline_rounded,
+            const Color(0xFF3FA56A),
+            'Your current connection already delivers around ${measured.round()} Mbps — at or above what your household needs. This measured speed was factored into the recommendation\'s confidence.',
+          )
+        : (
+            Icons.info_outline_rounded,
+            const Color(0xFFE09A3E),
+            'Your current line peaks around ${measured.round()} Mbps, below the $recommendedDownloadMbps Mbps recommendation — your existing connection is the bottleneck, not your device count.',
+          );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 18, color: color),
+        const SizedBox(width: 10),
+        Expanded(child: Text(text, style: theme.textTheme.bodyMedium?.copyWith(height: 1.5))),
+      ],
+    );
+  }
+}
+
+/// Expandable "Why these numbers?" card listing the documented assumptions
+/// behind the recommendation engine.
+class _AssumptionsCard extends StatefulWidget {
+  const _AssumptionsCard();
+
+  @override
+  State<_AssumptionsCard> createState() => _AssumptionsCardState();
+}
+
+class _AssumptionsCardState extends State<_AssumptionsCard> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBF8),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: const Color(0xFFF0E3D8)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: () => setState(() => _expanded = !_expanded),
+            borderRadius: BorderRadius.circular(24),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Row(
+                children: [
+                  const Icon(Icons.calculate_outlined, color: Color(0xFFE07A5F)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text('Why these numbers?', style: theme.textTheme.titleMedium),
+                  ),
+                  Icon(_expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded),
+                ],
+              ),
+            ),
+          ),
+          if (_expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'The recommendation engine is fully transparent: every number it uses is documented and listed here. No black box, no hidden weights.',
+                    style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+                  ),
+                  const SizedBox(height: 12),
+                  ...BandwidthAssumptions.explainAll().map(
+                    (line) => Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 6),
+                            child: Icon(Icons.circle, size: 6, color: Color(0xFFE07A5F)),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(child: Text(line, style: theme.textTheme.bodyMedium?.copyWith(height: 1.45))),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

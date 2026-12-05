@@ -7,6 +7,7 @@ enum DeviceCategory {
   camera('Security camera'),
   smartHome('Smart home / IoT'),
   nas('NAS / storage'),
+  printer('Printer'),
   unknown('Unknown');
 
   const DeviceCategory(this.label);
@@ -30,6 +31,8 @@ enum DeviceCategory {
         return const DeviceBandwidthProfile(minMbps: 1, typicalMbps: 2, maxMbps: 10);
       case DeviceCategory.nas:
         return const DeviceBandwidthProfile(minMbps: 5, typicalMbps: 10, maxMbps: 50);
+      case DeviceCategory.printer:
+        return const DeviceBandwidthProfile(minMbps: 1, typicalMbps: 2, maxMbps: 5);
       case DeviceCategory.unknown:
         return const DeviceBandwidthProfile(minMbps: 1, typicalMbps: 3, maxMbps: 10);
     }
@@ -177,4 +180,55 @@ class PlanRecommendation {
   final String summary;
   final List<String> reasons;
   final ConfidenceScore confidence;
+}
+
+/// The internet plan the user says they currently pay for.
+///
+/// Optional input: when provided together with a monthly price, the engine
+/// can estimate how much money the household would save (or need) to move
+/// to the recommended tier.
+class CurrentPlan {
+  const CurrentPlan({
+    required this.downloadMbps,
+    required this.monthlyPrice,
+  });
+
+  /// Advertised download speed of the current plan (Mbps).
+  final int downloadMbps;
+
+  /// Monthly price the user pays (whole dollars or cents, user-entered).
+  final double monthlyPrice;
+}
+
+/// Estimated financial impact of moving from the user's current plan to the
+/// recommended tier.
+///
+/// Savings are estimated from [BandwidthAssumptions
+/// .typicalMonthlyPriceDeltaPerTierStep] — a rough typical US ISP price
+/// delta per tier step — so they are an estimate, never a quote. The
+/// estimate is also capped at the user's current monthly price.
+class SavingsEstimate {
+  const SavingsEstimate({
+    required this.recommendedDownloadMbps,
+    required this.currentDownloadMbps,
+    required this.currentMonthlyPrice,
+    required this.estimatedMonthlySavings,
+  });
+
+  final int recommendedDownloadMbps;
+  final int currentDownloadMbps;
+  final double currentMonthlyPrice;
+
+  /// Estimated monthly saving from downsizing. Zero when the current plan
+  /// already matches or undershoots the recommendation.
+  final double estimatedMonthlySavings;
+
+  double get estimatedAnnualSavings => estimatedMonthlySavings * 12;
+
+  /// True when the recommended tier is slower (and cheaper) than the
+  /// current plan.
+  bool get isOverpaying => estimatedMonthlySavings > 0;
+
+  /// True when the recommended tier is faster than the current plan.
+  bool get needsUpgrade => recommendedDownloadMbps > currentDownloadMbps;
 }

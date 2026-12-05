@@ -24,6 +24,10 @@ class DartMDNSDiscoveryService implements DiscoveryService {
     '_hap._tcp',
     '_raop._tcp',
     '_smb._tcp',
+    '_rokus._tcp',
+    '_sonos._tcp',
+    '_ipp._tcp',
+    '_printer._tcp',
   ];
 
   /// Per-lookup timeout for each mDNS service-type query.

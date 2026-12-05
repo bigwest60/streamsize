@@ -24,6 +24,7 @@ const _kPickableCategories = [
   DeviceCategory.camera,
   DeviceCategory.smartHome,
   DeviceCategory.nas,
+  DeviceCategory.printer,
 ];
 
 class _AddDeviceSheet extends StatefulWidget {

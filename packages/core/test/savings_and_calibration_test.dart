@@ -1,0 +1,195 @@
+import 'package:streamsize_core/streamsize_core.dart';
+import 'package:test/test.dart';
+
+HouseholdScenario scenario({
+  List<DetectedDevice> devices = const [],
+  int streams4k = 2,
+  int streamsHd = 2,
+  int videoCalls = 1,
+  int remoteWorkers = 1,
+  int gamers = 1,
+  bool cloudBackup = true,
+  int cameras = 2,
+  LargeDownloadHabit habit = LargeDownloadHabit.weekly,
+  HomeProfile homeProfile = HomeProfile.medium,
+}) {
+  return HouseholdScenario(
+    homeProfile: homeProfile,
+    devices: devices,
+    simultaneous4kStreams: streams4k,
+    simultaneousHdStreams: streamsHd,
+    simultaneousVideoCalls: videoCalls,
+    remoteWorkers: remoteWorkers,
+    onlineGamers: gamers,
+    cloudBackupEnabled: cloudBackup,
+    securityCameraCount: cameras,
+    largeDownloadHabit: habit,
+  );
+}
+
+const _kHighConfidenceTv = DetectedDevice(
+  displayName: 'Living Room Apple TV',
+  category: DeviceCategory.tv,
+  confidence: ConfidenceScore.high,
+  connection: ConnectionType.wifi,
+);
+
+void main() {
+  group('BandwidthAssumptions', () {
+    test('defaults match the documented model constants', () {
+      const a = BandwidthAssumptions();
+      expect(a.stream4kDownloadMbps, 25);
+      expect(a.streamHdDownloadMbps, 8);
+      expect(a.videoCallDownloadMbps, 6);
+      expect(a.videoCallUploadMbps, 4);
+      expect(a.remoteWorkerDownloadMbps, 10);
+      expect(a.remoteWorkerUploadMbps, 5);
+      expect(a.gamerDownloadMbps, 3);
+      expect(a.cloudBackupUploadMbps, 20);
+      expect(a.nasUploadMbps, 5);
+      expect(a.headroomFactor, 1.3);
+      expect(BandwidthAssumptions.downloadTiers, [100, 300, 500, 1000, 2000, 5000, 10000]);
+      expect(BandwidthAssumptions.uploadTiers, [20, 50, 100, 200, 500, 1000]);
+    });
+
+    test('explainAll returns one line per assumption group', () {
+      expect(BandwidthAssumptions.explainAll(), isNotEmpty);
+      expect(BandwidthAssumptions.explainAll().join('\n'), contains('4K stream'));
+    });
+
+    test('custom assumptions change the recommendation', () {
+      final engine = RecommendationEngine(
+        assumptions: const BandwidthAssumptions(headroomFactor: 1.0),
+      );
+      final light = scenario(
+        streams4k: 0,
+        streamsHd: 0,
+        videoCalls: 0,
+        remoteWorkers: 0,
+        gamers: 0,
+        cloudBackup: false,
+        cameras: 0,
+        habit: LargeDownloadHabit.rarely,
+        homeProfile: HomeProfile.small,
+      );
+      final rec = engine.buildRecommendation(light);
+      // small profile baseline 10 Mbps with no headroom still lands on 100.
+      expect(rec.downloadMbps, 100);
+    });
+  });
+
+  group('estimateSavings', () {
+    const engine = RecommendationEngine();
+
+    test('estimates savings when current plan is two tiers above recommendation', () {
+      // Typical medium household recommends 300 Mbps (see engine tests).
+      final rec = engine.buildRecommendation(scenario());
+      expect(rec.downloadMbps, 300);
+
+      final savings = engine.estimateSavings(
+        scenario(),
+        const CurrentPlan(downloadMbps: 1000, monthlyPrice: 80),
+      );
+      expect(savings.isOverpaying, isTrue);
+      // 1000 -> 500 -> 300 = 2 tier steps x $15 = $30/mo.
+      expect(savings.estimatedMonthlySavings, 30);
+      expect(savings.estimatedAnnualSavings, 360);
+      expect(savings.needsUpgrade, isFalse);
+    });
+
+    test('maps arbitrary advertised speeds onto the tier ladder', () {
+      // 940 Mbps advertises as the 1000 Mbps tier.
+      final savings = engine.estimateSavings(
+        scenario(),
+        const CurrentPlan(downloadMbps: 940, monthlyPrice: 80),
+      );
+      expect(savings.estimatedMonthlySavings, 30);
+    });
+
+    test('no savings when current plan matches the recommendation', () {
+      final savings = engine.estimateSavings(
+        scenario(),
+        const CurrentPlan(downloadMbps: 300, monthlyPrice: 60),
+      );
+      expect(savings.isOverpaying, isFalse);
+      expect(savings.estimatedMonthlySavings, 0);
+      expect(savings.needsUpgrade, isFalse);
+    });
+
+    test('flags an upgrade when the recommendation exceeds the current plan', () {
+      final savings = engine.estimateSavings(
+        scenario(),
+        const CurrentPlan(downloadMbps: 100, monthlyPrice: 50),
+      );
+      expect(savings.isOverpaying, isFalse);
+      expect(savings.needsUpgrade, isTrue);
+      expect(savings.estimatedMonthlySavings, 0);
+    });
+
+    test('savings are capped at the current monthly price', () {
+      // Heavy household recommends gigabit; current plan is 2000 Mbps but
+      // priced implausibly low: savings can never exceed the price paid.
+      final heavy = scenario(
+        streams4k: 4,
+        streamsHd: 4,
+        videoCalls: 3,
+        remoteWorkers: 2,
+        gamers: 2,
+        habit: LargeDownloadHabit.daily,
+        homeProfile: HomeProfile.large,
+      );
+      final savings = engine.estimateSavings(
+        heavy,
+        const CurrentPlan(downloadMbps: 2000, monthlyPrice: 10),
+      );
+      expect(savings.estimatedMonthlySavings, lessThanOrEqualTo(10));
+    });
+  });
+
+  group('measured speed calibration', () {
+    const engine = RecommendationEngine();
+
+    test('measured speed adds a reason', () {
+      final rec = engine.buildRecommendation(
+        scenario(devices: const [_kHighConfidenceTv]),
+        measuredDownloadMbps: 243.7,
+      );
+      expect(rec.reasons.first, contains('Measured ~244 Mbps'));
+    });
+
+    test('measured speed promotes a device-backed estimate to high confidence', () {
+      final without = engine.buildRecommendation(scenario(devices: const [_kHighConfidenceTv]));
+      final withMeasure = engine.buildRecommendation(
+        scenario(devices: const [_kHighConfidenceTv]),
+        measuredDownloadMbps: 240,
+      );
+      expect(without.confidence, ConfidenceScore.medium);
+      expect(withMeasure.confidence, ConfidenceScore.high);
+    });
+
+    test('measured speed alone does not manufacture high confidence', () {
+      // No devices and no explicit usage: measurement still leaves the
+      // estimate rough (nothing to corroborate).
+      final empty = scenario(
+        streams4k: 0,
+        streamsHd: 0,
+        videoCalls: 0,
+        remoteWorkers: 0,
+        gamers: 0,
+        cloudBackup: false,
+        cameras: 0,
+        habit: LargeDownloadHabit.rarely,
+      );
+      final rec = engine.buildRecommendation(empty, measuredDownloadMbps: 500);
+      expect(rec.confidence, isNot(ConfidenceScore.high));
+    });
+
+    test('zero or negative measured speeds are ignored', () {
+      final rec = engine.buildRecommendation(
+        scenario(devices: const [_kHighConfidenceTv]),
+        measuredDownloadMbps: 0,
+      );
+      expect(rec.reasons.any((r) => r.contains('Measured')), isFalse);
+    });
+  });
+}

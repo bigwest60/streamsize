@@ -5,10 +5,19 @@ All notable changes to Streamsize are documented here.
 ## [Unreleased]
 
 ### Added
+- **Savings estimate** — optional "what do you pay today?" question on the usage step (current tier + monthly price); the results screen shows whether you are overpaying, right-sized, or undersized, with an estimated \$/mo and \$/yr saving based on typical ISP tier pricing. Savings are included in the share text and PDF export
+- **Speed-test calibration** — a measured download speed is now fed back into the recommendation: it appears as a reason, raises confidence (a measurement beats a declaration), and the results screen explains whether your current line already meets the recommendation or is the bottleneck
+- **Documented assumptions ("Why these numbers?")** — every constant in the recommendation model now lives in `BandwidthAssumptions` with its rationale and source (Netflix/YouTube/Zoom published bitrates, 30% headroom, ~\$15/tier-step price delta); the results screen has an expandable card listing them all
+- **Broader device discovery** — Roku (`_rokus._tcp`), Sonos (`_sonos._tcp`), and printers (`_ipp._tcp`, `_printer._tcp`, `_pdl-datastream._tcp`, `_uscan._tcp`) are now classified on macOS (Swift plugin) and Windows/Linux (pure-Dart fallback); new `DeviceCategory.printer`
+- **macOS build job in CI** — desktop build verification on `macos-latest`
 - **Scan results persistence** — last scan + user category corrections persist to a local JSON cache keyed by network; return visits render cached results immediately while a background refresh runs (closes TODOS: scan results persistence)
 - **Rescan network button** — explicit refresh affordance on the device review step
 - **Speed test endpoint smoke test** — session-cached HEAD probe of the Cloudflare endpoint; on failure the app skips Cloudflare measurement (download falls back to OVH) and shows "Speed test endpoint unavailable" instead of a generic error (closes TODOS: speed test endpoint versioning)
 - **Re-enabled end-to-end widget test** for the full onboarding flow, including "Start over" reset and manual-device sidebar count (closes #19; regression cover for #12 and #13)
+
+### Changed
+- **`main.dart` decomposed** — intro panel, flow card, welcome/devices/usage steps, and shared widgets (metric tile, feature chip, category icon, ambient glow) moved into `lib/widgets/`; `main.dart` drops from ~1,860 lines to ~700 and now focuses on flow state
+- **`MockDiscoveryService` is `@visibleForTesting`** — it can no longer be wired into a production scan path by accident
 
 ### Fixed
 - **Retained-scan staleness warning** — when a refresh fails but the previous device list is still verified for the current network, the device step now shows a "Showing your last scan" warning instead of silently presenting retained devices as current
