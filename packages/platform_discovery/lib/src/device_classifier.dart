@@ -92,6 +92,15 @@ String _serviceInstanceName(String serviceName) {
 /// different host names are not collapsed, and two distinct devices sharing
 /// a host name would be. Full identity dedup requires A/AAAA resolution on
 /// both discovery paths (including the native Swift plugin) — see TODOS.md.
+///
+/// Retaining same-name records whose categories differ — instead of merging
+/// them — was considered and rejected: a single multi-endpoint device (an
+/// Apple TV on `_airplay` + `_raop`, a Sonos on `_sonos` + `_airplay`) would
+/// be split into phantom devices, inflating the count and showing the user a
+/// device they do not own. A genuinely distinct TV-and-speaker pair sharing
+/// one name is category-indistinguishable from those single devices, so no
+/// heuristic short of a resolved identity can separate the two cases; we
+/// merge on the advertised name and accept the residual ambiguity.
 List<DetectedDevice> deduplicateDevices(Iterable<DetectedDevice> devices) {
   // Specificity rank: lower is more informative for a same-host collision.
   // TV/streamer and storage/compute devices carry more meaningful load
