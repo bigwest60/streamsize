@@ -1021,7 +1021,7 @@ class _DevicesStep extends StatelessWidget {
           style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
         ),
         const SizedBox(height: 24),
-        if (devices.isEmpty && !isScanning && scanFailed) ...[
+        if (scanFailed && !isScanning) ...[
           Semantics(
             label:
                 'The network scan could not be completed. Check your connection and try again, or add your devices manually below.',
@@ -1054,7 +1054,8 @@ class _DevicesStep extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
-        ] else if (devices.isEmpty && !isScanning) ...[
+        ],
+        if (devices.isEmpty && !isScanning && !scanFailed) ...[
           Semantics(
             label: platformSupportsScan
                 ? 'No devices detected. The scan finished but found nothing. Add your devices manually below.'
@@ -1091,7 +1092,8 @@ class _DevicesStep extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
-        ] else ...[
+        ],
+        if (devices.isNotEmpty || isScanning) ...[
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
