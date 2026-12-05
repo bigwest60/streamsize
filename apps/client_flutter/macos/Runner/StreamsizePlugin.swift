@@ -33,6 +33,10 @@ class StreamsizePlugin: NSObject, FlutterPlugin {
 
         let dispatchGroup = DispatchGroup()
         var allResults: [[String: String]] = []
+        // Set on scanQueue before each group leave; read on .main only after
+        // notify, where the dispatchGroup leave/notify ordering provides the
+        // necessary happens-before edge.
+        var anyBrowserFailed = false
         // All browser callbacks and allResults access confined to this queue — no lock needed.
         let scanQueue = DispatchQueue(label: "com.streamsize.mdns", qos: .userInitiated)
         var browsers: [NWBrowser] = []  // retain browsers for their full 5s scan lifetime
@@ -48,6 +52,7 @@ class StreamsizePlugin: NSObject, FlutterPlugin {
             // browseResultsChangedHandler delivers the FULL current set (snapshot),
             // not a delta. Replace browserResults on each callback; do not append.
             var browserResults: [[String: String]] = []
+            var browserFailed = false
             b.browseResultsChangedHandler = { results, _ in
                 browserResults = results.compactMap { r -> [String: String]? in
                     guard case let .service(name, type, domain, _) = r.endpoint else {
@@ -80,6 +85,7 @@ class StreamsizePlugin: NSObject, FlutterPlugin {
             // if the browser fails before the 5s window closes.
             b.stateUpdateHandler = { state in
                 if case .failed(_) = state {
+                    browserFailed = true
                     b.cancel()
                 }
             }
@@ -91,12 +97,30 @@ class StreamsizePlugin: NSObject, FlutterPlugin {
             // always resolves first under normal conditions.
             scanQueue.asyncAfter(deadline: .now() + 5.0) {
                 b.cancel()
+                // Snapshot the failure state on scanQueue before leaving the
+                // group so a browser that failed inside the 5s window is
+                // reported to Dart instead of silently yielding a partial list.
+                if browserFailed {
+                    anyBrowserFailed = true
+                }
                 allResults += browserResults
                 dispatchGroup.leave()
             }
         }
 
         dispatchGroup.notify(queue: .main) {
+            if anyBrowserFailed {
+                // At least one browser failed: the device list is incomplete.
+                // Signal failure over the channel so the Dart side keeps
+                // cached results instead of persisting a partial scan over
+                // them as if the scan had succeeded.
+                result(FlutterError(
+                    code: "browserFailed",
+                    message: "One or more mDNS browsers failed during the scan.",
+                    details: nil
+                ))
+                return
+            }
             // Deduplicate across all service types by name+type
             var seen = Set<String>()
             let deduped = allResults.filter { item in

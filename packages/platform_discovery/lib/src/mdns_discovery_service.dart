@@ -66,6 +66,16 @@ class MDNSDiscoveryService implements DiscoveryService {
         devices: [],
         platformSupportsScan: false,
       );
+    } on PlatformException {
+      // The native plugin reported an mDNS browser failure (e.g. NWBrowser
+      // failed to start): the collected names are incomplete and must not
+      // be treated as an authoritative scan. Report failure so callers keep
+      // cached results instead of overwriting them with a partial list.
+      return const DiscoveryResult(
+        devices: [],
+        platformSupportsScan: true,
+        succeeded: false,
+      );
     }
   }
 
