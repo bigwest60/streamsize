@@ -70,7 +70,7 @@ void main() {
     expect(requested.any((r) => r.startsWith('POST')), isFalse);
   });
 
-  test('smoke test result is cached for the session', () async {
+  test('smoke test success is cached for the session', () async {
     final requested = <String>[];
     final service = SpeedTestService(
       client: MockClient((request) async {
@@ -85,7 +85,38 @@ void main() {
     expect(
       requested.where((r) => r.startsWith('HEAD')).length,
       1,
-      reason: 'smoke test should run once per session',
+      reason: 'successful smoke test should run once per session',
+    );
+  });
+
+  test('transient probe failures are retried on the next measurement',
+      () async {
+    final requested = <String>[];
+    var endpointOk = false;
+    final service = SpeedTestService(
+      client: MockClient((request) async {
+        requested.add('${request.method} ${request.url}');
+        if (request.method == 'HEAD') {
+          return http.Response('', endpointOk ? 200 : 500);
+        }
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    await service.measureDownload(); // offline: probe fails
+    expect(requested.where((r) => r.startsWith('HEAD')).length, 1);
+
+    endpointOk = true; // connectivity returns
+    await service.measureDownload();
+    expect(
+      requested.where((r) => r.startsWith('HEAD')).length,
+      2,
+      reason: 'failures must not be cached permanently',
+    );
+    expect(
+      requested.any((r) => r.contains('bytes=10000000')),
+      isTrue,
+      reason: 'primary measurement should run once the endpoint recovers',
     );
   });
 }

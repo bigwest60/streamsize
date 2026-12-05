@@ -21,18 +21,21 @@ class SpeedTestService {
 
   final http.Client? _testClient;
 
-  /// Session-cached smoke-test result for the Cloudflare primary endpoint.
+  /// Session-cached smoke-test success for the Cloudflare primary endpoint.
+  /// Only successes are cached; transient failures (offline, timeout) are
+  /// retried on the next measurement.
   bool? _primaryEndpointOk;
+  bool _lastSmokeFailed = false;
 
-  /// True once the smoke test has confirmed the primary endpoint is down.
-  /// Callers can use this to show a specific "endpoint unavailable" message
-  /// instead of a generic failure.
-  bool get primaryEndpointUnavailable => _primaryEndpointOk == false;
+  /// True when the most recent smoke test confirmed the primary endpoint is
+  /// down. Callers can use this to show a specific "endpoint unavailable"
+  /// message instead of a generic failure.
+  bool get primaryEndpointUnavailable => _lastSmokeFailed;
 
-  /// HEAD request against the primary endpoint; caches the outcome for the
+  /// HEAD request against the primary endpoint; caches success for the
   /// session. Returns true when the endpoint answers 200.
   Future<bool> _smokeTest(http.Client client) async {
-    if (_primaryEndpointOk != null) return _primaryEndpointOk!;
+    if (_primaryEndpointOk == true) return true;
     try {
       final request = http.Request('HEAD', Uri.parse(_kSmokeUrl));
       final response = await client
@@ -41,6 +44,7 @@ class SpeedTestService {
       await response.stream.drain<void>();
       if (response.statusCode == 200) {
         _primaryEndpointOk = true;
+        _lastSmokeFailed = false;
         return true;
       }
       debugPrint(
@@ -48,13 +52,13 @@ class SpeedTestService {
     } catch (e) {
       debugPrint('SpeedTestService: endpoint smoke-test failed: $e');
     }
-    _primaryEndpointOk = false;
+    _lastSmokeFailed = true;
     return false;
   }
 
   /// Runs the smoke test with a short-lived client (isolate path).
   Future<bool> _smokeTestEphemeral() async {
-    if (_primaryEndpointOk != null) return _primaryEndpointOk!;
+    if (_primaryEndpointOk == true) return true;
     final client = http.Client();
     try {
       return await _smokeTest(client);

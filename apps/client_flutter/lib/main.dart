@@ -126,9 +126,10 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     super.initState();
     _discovery = widget.discovery ?? MDNSDiscoveryService();
     _scenario = _defaultScenario();
-    // Kick off the cache read and a fresh discovery concurrently. The cache
-    // (when it matches the current network) renders immediately; discovery
-    // then refreshes the list in the background. Neither blocks the other.
+    // Kick off the cache read and a fresh discovery concurrently under the
+    // same scan generation. The cache (when it matches the current network)
+    // renders immediately; discovery then refreshes the list in the
+    // background. Neither blocks the other.
     unawaited(_loadCachedScan());
     unawaited(_discoverDevices());
   }
@@ -155,7 +156,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
           _devices = _devices.map(_applyOverride).toList();
           _scenario = _scenario.copyWith(devices: _allDevices);
         });
-        unawaited(_persistScan());
+        unawaited(_persistScan(_scanGeneration));
       }
       return;
     }
@@ -173,11 +174,24 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     return device.copyWith(category: override);
   }
 
-  Future<void> _persistScan() async {
-    final key = _networkKey ?? await _scanCache.currentNetworkKey();
+  /// Refresh the network identity before committing scan results. If the
+  /// network changed mid-session (e.g. user switched Wi-Fi and rescanned),
+  /// overrides from the old network must not leak onto the new one.
+  Future<void> _reconcileNetwork() async {
+    final key = await _scanCache.currentNetworkKey();
+    if (_networkKey != null && key != _networkKey) {
+      _categoryOverrides.clear();
+    }
     _networkKey = key;
+  }
+
+  /// Reconcile the network identity, then persist. Runs unawaited so slow
+  /// interface enumeration never delays rendering scan results.
+  Future<void> _persistScan(int generation) async {
+    await _reconcileNetwork();
+    if (!mounted || generation != _scanGeneration) return;
     await _scanCache.save(CachedScan(
-      networkKey: key,
+      networkKey: _networkKey!,
       savedAt: DateTime.now(),
       devices: _devices,
       overrides: Map.of(_categoryOverrides),
@@ -185,7 +199,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   }
 
   Future<void> _discoverDevices() async {
-    final generation = ++_scanGeneration;
+    final generation = _scanGeneration;
     debugPrint('[main.dart] _discoverDevices called');
     final result = await _discovery.discoverVisibleDevices();
     debugPrint('[main.dart] discovered ${result.devices.length} devices, platformSupportsScan=${result.platformSupportsScan}');
@@ -197,7 +211,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _scanCompleted = true;
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
-    unawaited(_persistScan());
+    unawaited(_persistScan(generation));
     if (_cachedResultsShown) return; // Cached results were already announced.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -234,18 +248,21 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _isScanning = true;
       _scanCompleted = false;
       _cachedResultsShown = false;
+      _scanGeneration++;
       _scenario = _defaultScenario();
     });
     _discoverDevices();
   }
 
   /// User-initiated refresh of the device scan (rescan affordance for the
-  /// persisted-results fast path).
+  /// persisted-results fast path). Bumps the scan generation so any older
+  /// in-flight discovery or cache read is superseded.
   void _rescan() {
     if (_isScanning) return;
     setState(() {
       _isScanning = true;
       _scanCompleted = false;
+      _scanGeneration++;
     });
     _discoverDevices();
   }
@@ -263,7 +280,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       }
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
-    unawaited(_persistScan());
+    unawaited(_persistScan(_scanGeneration));
   }
 
   Future<void> _addDeviceManually() async {

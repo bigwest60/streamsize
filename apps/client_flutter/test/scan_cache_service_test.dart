@@ -74,16 +74,22 @@ void main() {
     expect(parsed, isNull);
   });
 
-  test('ignores scans older than the cache max age', () async {
+  test('expires stale device lists but keeps category corrections',
+      () async {
     final stale = CachedScan(
       networkKey: '192.168.1',
       savedAt: DateTime.now().subtract(ScanCacheService.cacheMaxAge +
           const Duration(hours: 1)),
       devices: scan.devices,
-      overrides: const {},
+      overrides: const {'Living Room TV': DeviceCategory.console},
     );
     await service().save(stale);
-    expect(await service().load(), isNull);
+    final loaded = await service().load();
+    expect(loaded, isNotNull);
+    expect(loaded!.devices, isEmpty,
+        reason: 'stale device lists must not be displayed');
+    expect(loaded.overrides['Living Room TV'], DeviceCategory.console,
+        reason: 'user corrections are durable and must survive expiry');
   });
 
   test('concurrent saves serialize with the newest snapshot winning',

@@ -133,7 +133,14 @@ class ScanCacheService {
       final scan = CachedScan.fromJson(decoded);
       if (scan == null) return null;
       if (DateTime.now().difference(scan.savedAt) > cacheMaxAge) {
-        return null; // Expired: too stale to display.
+        // Device lists go stale, but user category corrections are durable
+        // preferences: expire only the devices, keep the overrides.
+        return CachedScan(
+          networkKey: scan.networkKey,
+          savedAt: scan.savedAt,
+          devices: const [],
+          overrides: scan.overrides,
+        );
       }
       return scan;
     } catch (e) {
