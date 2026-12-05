@@ -333,9 +333,19 @@ Future<double?> _downloadWithClient(
   }
 
   if (valid.length < 2) {
-    // Primary failed or insufficient; try fallback once.
+    // Primary failed or insufficient; try fallback once. The fallback runs
+    // alone after the primary batch has finished, so it must not be
+    // aggregated together with the primary samples over a single
+    // earliest-start-to-latest-end window: the idle gap between the two
+    // batches would be counted as elapsed time and understate the result
+    // (e.g. one fast primary success, two slow failures, then a fast
+    // fallback). Compute the fallback's own aggregate instead.
+    final samplesBeforeFallback = samples.length;
     final fb = await singleRequest(fallback, deadline: deadline);
-    if (fb != null) valid.add(fb);
+    if (fb != null) {
+      valid.add(fb);
+      return aggregateDownloadMbps(samples.sublist(samplesBeforeFallback));
+    }
   }
 
   if (valid.isEmpty) return null;

@@ -32,6 +32,45 @@ class _RecoveryClient extends http.BaseClient {
   }
 }
 
+/// Exercises the fallback-after-partial-primary path: the probe succeeds, one
+/// of the three primary streams succeeds quickly, the other two fail only
+/// after a long delay (so the fallback starts well after the successful
+/// primary stream finished), and the fallback then succeeds quickly. If the
+/// fallback sample were aggregated together with the lone primary sample over
+/// a single earliest-start-to-latest-end window, the idle gap between the two
+/// batches would be counted as elapsed time and drag the result down.
+class _SlowPartialPrimaryClient extends http.BaseClient {
+  int _primaryRequests = 0;
+
+  Stream<List<int>> _fastChunks() async* {
+    for (var i = 0; i < 10; i++) {
+      yield List.filled(10000, 48);
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+  }
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final url = request.url.toString();
+    if (url.contains('measId=0&bytes=0')) {
+      return http.StreamedResponse(const Stream<List<int>>.empty(), 200);
+    }
+    if (url.contains('bytes=10000000')) {
+      _primaryRequests++;
+      if (_primaryRequests == 1) {
+        return http.StreamedResponse(_fastChunks(), 200,
+            contentLength: 100000);
+      }
+      // Fail only after a long delay so the idle gap before the fallback is
+      // large enough to be observable in the aggregate.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      return http.StreamedResponse(const Stream<List<int>>.empty(), 500);
+    }
+    // Fallback endpoint.
+    return http.StreamedResponse(_fastChunks(), 200, contentLength: 100000);
+  }
+}
+
 void main() {
   test('download demotes primary to one bounded attempt when probe fails',
       () async {
@@ -97,6 +136,25 @@ void main() {
           r.contains('bytes=10000000')),
       isTrue,
     );
+  });
+
+  test('fallback download is aggregated on its own rather than combined with '
+      'the primary batch across the idle gap', () async {
+    final service = SpeedTestService(client: _SlowPartialPrimaryClient());
+
+    final result = await service.measureDownload();
+
+    expect(result, isNotNull,
+        reason: 'the successful fallback measurement should be returned');
+    // One primary stream succeeds quickly and the other two fail only after a
+    // ~500ms delay, then the fallback succeeds quickly. Aggregating the
+    // fallback together with the lone primary sample over a single
+    // earliest-start-to-latest-end window would count that idle gap as
+    // elapsed time and drag the result down to ~2-3 Mbps; the fallback's own
+    // aggregate is far higher.
+    expect(result!, greaterThan(6),
+        reason: 'the result should reflect the fallback\'s own throughput, '
+            'not an average diluted by the idle gap before it');
   });
 
   test('upload recovery attempt after a failed probe is bounded and returns '
