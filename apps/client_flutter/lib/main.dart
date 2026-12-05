@@ -87,6 +87,11 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   /// Network the currently displayed scanned devices belong to, used to
   /// revalidate retained results when a later scan fails.
   String? _devicesNetworkKey;
+
+  /// Scan generation whose results are currently displayed. The network
+  /// binding may only be updated by the generation that owns the display,
+  /// so a superseded scan's late network lookup can't corrupt it.
+  int? _renderedGeneration;
   bool _scanCompleted = false;
   bool _cachedResultsShown = false;
 
@@ -190,6 +195,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     setState(() {
       _devices = cached.devices.map(_applyOverride).toList();
       _devicesNetworkKey = networkKeyNow;
+      _renderedGeneration = generation;
       _isScanning = false;
       _scenario = _scenario.copyWith(devices: _allDevices);
       _cachedResultsShown = true;
@@ -210,14 +216,16 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       int generation, Future<String> collectedOnNetwork) async {
     final collectedKey = await collectedOnNetwork;
     final currentKey = await _scanCache.currentNetworkKey();
-    if (collectedKey != 'unknown') {
-      // Bind displayed results to their collection network. This is a fact
-      // about the collected devices, so it holds even if this scan was
-      // superseded by a rescan: the devices on screen still belong to this
-      // network until a newer scan renders its own results.
+    if (!mounted) return;
+    if (collectedKey != 'unknown' && generation == _renderedGeneration) {
+      // This scan still owns the displayed results (a rescan may have
+      // superseded the scan counter, but it hasn't rendered its own
+      // results yet): bind the displayed devices to the network they were
+      // collected on. A superseded scan whose results are no longer on
+      // screen must not touch the binding.
       _devicesNetworkKey = collectedKey;
     }
-    if (!mounted || generation != _scanGeneration) return;
+    if (generation != _scanGeneration) return;
     _networkKey = currentKey;
     if (collectedKey == 'unknown' || currentKey == 'unknown') {
       // Network identity could not be established: skip persistence rather
@@ -279,10 +287,11 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       final currentKey = await _scanCache.currentNetworkKey();
       if (!mounted || generation != _scanGeneration) return;
       // Retained results are kept only when they can be positively verified
-      // as belonging to the current network; an unknown binding (e.g. the
-      // persist task was superseded before it resolved) means discard.
+      // as belonging to the current network. An unknown binding (e.g. the
+      // persist task was superseded before it resolved) or an unknown
+      // current identity means the devices cannot be verified: discard them
+      // rather than recommending devices from an unverifiable network.
       final stale = _devices.isNotEmpty &&
-          currentKey != 'unknown' &&
           (_devicesNetworkKey == null || _devicesNetworkKey != currentKey);
       setState(() {
         if (stale) {
@@ -299,6 +308,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _platformSupportsScan = result.platformSupportsScan;
       _isScanning = false;
       _scanCompleted = true;
+      _renderedGeneration = generation;
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
     unawaited(_persistScan(generation, collectedOnNetwork));
@@ -331,6 +341,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _stepIndex = 0;
       _devices = [];
       _devicesNetworkKey = null;
+      _renderedGeneration = null;
       _manualDevices.clear();
       _measuredDownloadMbps = null;
       _measuredUploadMbps = null;
