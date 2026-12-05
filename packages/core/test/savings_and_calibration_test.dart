@@ -240,6 +240,26 @@ void main() {
       expect(savings.matchedTierUploadUnverified, isFalse);
     });
 
+    test('a measured upload speed establishes adequacy for a matched tier', () {
+      // The default scenario needs ~64 Mbps upload with headroom; a
+      // measured 100 Mbps upload establishes adequacy, so no caveat.
+      final measured = engine.estimateSavings(
+        scenario(),
+        const CurrentPlan(downloadMbps: 300, monthlyPrice: 60),
+        measuredUploadMbps: 100,
+      );
+      expect(measured.matchedTierUploadUnverified, isFalse);
+    });
+
+    test('an insufficient measured upload keeps the matched-tier caveat', () {
+      final measured = engine.estimateSavings(
+        scenario(),
+        const CurrentPlan(downloadMbps: 300, monthlyPrice: 60),
+        measuredUploadMbps: 20,
+      );
+      expect(measured.matchedTierUploadUnverified, isTrue);
+    });
+
     test('savings are capped at the current monthly price', () {
       // Heavy household recommends gigabit; current plan is 2000 Mbps but
       // priced implausibly low: savings can never exceed the price paid.

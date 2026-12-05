@@ -567,6 +567,10 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _scenario,
       plan,
       measuredDownloadMbps: _measuredDownloadMbps,
+      // A measured upload speed is the only establishing evidence we ever
+      // get for upload adequacy; feed it in so a matched-tier plan can be
+      // declared right-sized without the upload caveat.
+      measuredUploadMbps: _measuredUploadMbps,
     );
   }
 

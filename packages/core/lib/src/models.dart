@@ -239,9 +239,10 @@ class SavingsEstimate {
   final bool needsUpgrade;
 
   /// True when the current plan matches the recommended download tier but
-  /// the household's upload demand exceeds that tier's *assumed* upload
-  /// capacity. The user's upload speed is not collected, so the plan cannot
-  /// be declared fully right-sized without an upload caveat.
+  /// the household declares upload drivers (cameras, calls, backups, NAS,
+  /// remote work) and no measured upload speed establishes adequacy. An
+  /// assumed tier pairing is not proof of upload capacity, so the plan
+  /// cannot be declared fully right-sized without this caveat.
   final bool matchedTierUploadUnverified;
 
   double get estimatedAnnualSavings => estimatedMonthlySavings * 12;

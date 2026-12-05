@@ -90,6 +90,7 @@ class RecommendationEngine {
     HouseholdScenario scenario,
     CurrentPlan currentPlan, {
     double? measuredDownloadMbps,
+    double? measuredUploadMbps,
   }) {
     final recommendation =
         buildRecommendation(scenario, measuredDownloadMbps: measuredDownloadMbps);
@@ -117,13 +118,24 @@ class RecommendationEngine {
         recommendedNominal * (1 - assumptions.advertisedSpeedEquivalenceTolerance);
     final needsUpgrade = recommendedTier > currentTier ||
         (recommendedTier == currentTier && !currentIsNearEquivalent);
-    // Matched download tiers still cannot be declared fully right-sized:
-    // the user's upload speed is not collected, so if the household's
-    // upload demand exceeds the tier's assumed capacity, say so.
-    final matchedTierUploadUnverified =
-        stepsDown == 0 &&
+    // An assumed tier pairing is not proof of upload adequacy: the user's
+    // actual upload speed is never collected, and a real 300 Mbps plan may
+    // pair with 10 Mbps upload. A matched-tier plan therefore carries an
+    // upload caveat whenever the household declares upload drivers
+    // (cameras, calls, backups, NAS, remote work) *unless* a measured
+    // upload speed establishes adequacy.
+    final hasDeclaredUploadDrivers = scenario.simultaneousVideoCalls > 0 ||
+        scenario.remoteWorkers > 0 ||
+        scenario.securityCameraCount > 0 ||
+        scenario.cloudBackupEnabled ||
+        (_detectedCountsOf(scenario)[DeviceCategory.nas] ?? 0) > 0;
+    final uploadEstablishedByMeasurement = measuredUploadMbps != null &&
+        measuredUploadMbps > 0 &&
+        measuredUploadMbps >= requiredUpload;
+    final matchedTierUploadUnverified = stepsDown == 0 &&
         !needsUpgrade &&
-        requiredUpload > _uploadCapacityForDownloadTier(currentTier);
+        hasDeclaredUploadDrivers &&
+        !uploadEstablishedByMeasurement;
     var monthlySavings = 0.0;
     if (stepsDown > 0 && !uploadBlocksDownsize) {
       monthlySavings = stepsDown * assumptions.typicalMonthlyPriceDeltaPerTierStep;

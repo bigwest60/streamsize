@@ -195,6 +195,33 @@ void main() {
       expect(price, isNull);
       expect(tier, isNull);
     });
+
+    testWidgets('rejects non-finite prices', (tester) async {
+      double? price;
+      await tester.binding.setSurfaceSize(const Size(900, 2000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: CurrentPlanCard(
+                currentTierMbps: null,
+                currentMonthlyPrice: null,
+                onTierChanged: (_) {},
+                onPriceChanged: (v) => price = v,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      for (final invalid in ['NaN', 'Infinity', '-Infinity']) {
+        await tester.enterText(find.byType(TextField), invalid);
+        await tester.pumpAndSettle();
+        expect(price, isNull, reason: 'price accepted for $invalid');
+      }
+    });
   });
 
   group('export service savings', () {

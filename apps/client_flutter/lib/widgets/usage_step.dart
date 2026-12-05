@@ -213,7 +213,9 @@ class _CurrentPlanCardState extends State<CurrentPlanCard> {
       return;
     }
     final parsed = double.tryParse(trimmed);
-    widget.onPriceChanged(parsed == null || parsed < 0 ? null : parsed);
+    // NaN/Infinity parse successfully but are not valid prices.
+    widget.onPriceChanged(
+        parsed == null || !parsed.isFinite || parsed < 0 ? null : parsed);
   }
 
   @override
