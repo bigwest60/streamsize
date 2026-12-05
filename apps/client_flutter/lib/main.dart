@@ -169,23 +169,27 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   Future<void> _loadCachedScan() async {
     final generation = _scanGeneration;
     await _overridesLoaded;
-    final networkKey = await _scanCache.currentNetworkKey();
     final cached = await _scanCache.loadScan();
     if (!mounted) return;
-    _networkKey ??= networkKey;
+    // Recheck the network immediately before applying: it can change while
+    // the cache read is pending, and cached devices must never be shown on
+    // a different network.
+    final networkKeyNow = await _scanCache.currentNetworkKey();
+    if (!mounted) return;
+    _networkKey ??= networkKeyNow;
 
     final superseded = generation != _scanGeneration;
     if (_scanCompleted ||
         superseded ||
-        networkKey == 'unknown' || // Identity unestablished: never a match.
+        networkKeyNow == 'unknown' || // Identity unestablished: never a match.
         cached == null ||
-        cached.networkKey != networkKey ||
+        cached.networkKey != networkKeyNow ||
         cached.devices.isEmpty) {
       return;
     }
     setState(() {
       _devices = cached.devices.map(_applyOverride).toList();
-      _devicesNetworkKey = networkKey;
+      _devicesNetworkKey = networkKeyNow;
       _isScanning = false;
       _scenario = _scenario.copyWith(devices: _allDevices);
       _cachedResultsShown = true;

@@ -160,10 +160,18 @@ Future<double?> _uploadIsolate(bool usePrimary) async {
 Future<double?> _downloadWithClient(
     http.Client client, String primary, String fallback,
     {bool usePrimary = true}) async {
-  Future<double?> singleRequest(String url) async {
+  Future<double?> singleRequest(String url,
+      {bool Function()? cancelRequested}) async {
     try {
       final request = http.Request('GET', Uri.parse(url));
       final response = await client.send(request);
+      if (cancelRequested != null && cancelRequested()) {
+        // Timed out before the body was consumed: cancel the response
+        // stream so it can't keep consuming bandwidth while the fallback
+        // is measured.
+        await response.stream.listen(null).cancel();
+        return null;
+      }
       if (response.statusCode != 200) return null;
 
       final contentLength = response.contentLength ?? 10 * 1024 * 1024;
@@ -173,6 +181,10 @@ Future<double?> _downloadWithClient(
       DateTime? startTime;
 
       await for (final chunk in response.stream) {
+        if (cancelRequested != null && cancelRequested()) {
+          // Breaking out of `await for` cancels the subscription.
+          break;
+        }
         totalReceived += chunk.length;
         if (totalReceived > skipBytes) {
           startTime ??= DateTime.now();
@@ -185,6 +197,7 @@ Future<double?> _downloadWithClient(
         }
       }
 
+      if (cancelRequested != null && cancelRequested()) return null;
       if (startTime == null || measuredBytes == 0) return null;
       final elapsedMs = DateTime.now().difference(startTime).inMilliseconds;
       if (elapsedMs <= 0) return null;
@@ -198,19 +211,33 @@ Future<double?> _downloadWithClient(
   // down, the probe is still a different request shape and can be wrong
   // (e.g. a proxy that rejects it), so demote primary to a single bounded
   // recovery attempt instead of skipping it entirely.
-  final results = usePrimary
-      ? await Future.wait(
-          [
-            singleRequest(primary),
-            singleRequest(primary),
-            singleRequest(primary),
-          ],
-          eagerError: false,
-        )
-      : [
-          await singleRequest(primary)
-              .timeout(const Duration(seconds: 8), onTimeout: () => null),
-        ];
+  final results = <double?>[];
+  if (usePrimary) {
+    results.addAll(await Future.wait(
+      [
+        singleRequest(primary),
+        singleRequest(primary),
+        singleRequest(primary),
+      ],
+      eagerError: false,
+    ));
+  } else {
+    // The probe failed, but it's only advisory: make one bounded attempt
+    // at the real endpoint anyway (a proxy that rejects the probe request
+    // would otherwise suppress working measurements). On timeout, cancel
+    // the response stream so it can't keep consuming bandwidth while the
+    // fallback is measured.
+    var cancelRequested = false;
+    try {
+      results.add(await singleRequest(primary,
+              cancelRequested: () => cancelRequested)
+          .timeout(const Duration(seconds: 8)));
+    } on TimeoutException {
+      cancelRequested = true;
+    } catch (_) {
+      // Recovery attempt failed; fall through to the fallback URL.
+    }
+  }
 
   final valid = results.whereType<double>().toList();
 
