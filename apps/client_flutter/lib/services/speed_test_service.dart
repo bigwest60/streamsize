@@ -161,7 +161,9 @@ Future<double?> _downloadWithClient(
     http.Client client, String primary, String fallback,
     {bool usePrimary = true}) async {
   Future<double?> singleRequest(String url,
-      {bool Function()? cancelRequested}) async {
+      {bool Function()? cancelRequested,
+      void Function(StreamSubscription<List<int>> sub)?
+          onSubscription}) async {
     try {
       final request = http.Request('GET', Uri.parse(url));
       final response = await client.send(request);
@@ -176,32 +178,45 @@ Future<double?> _downloadWithClient(
 
       final contentLength = response.contentLength ?? 10 * 1024 * 1024;
       final skipBytes = (contentLength * 0.2).toInt();
-      int totalReceived = 0;
-      int measuredBytes = 0;
+      var totalReceived = 0;
+      var measuredBytes = 0;
       DateTime? startTime;
 
-      await for (final chunk in response.stream) {
-        if (cancelRequested != null && cancelRequested()) {
-          // Breaking out of `await for` cancels the subscription.
-          break;
-        }
-        totalReceived += chunk.length;
-        if (totalReceived > skipBytes) {
-          startTime ??= DateTime.now();
-          final alreadyCounted = measuredBytes;
-          measuredBytes += chunk.length;
-          if (alreadyCounted == 0 && totalReceived > skipBytes) {
-            // Credit only the bytes past the skip threshold in this chunk.
-            measuredBytes = totalReceived - skipBytes;
+      final completer = Completer<double?>();
+      late final StreamSubscription<List<int>> sub;
+      sub = response.stream.listen(
+        (chunk) {
+          totalReceived += chunk.length;
+          if (totalReceived > skipBytes) {
+            startTime ??= DateTime.now();
+            final alreadyCounted = measuredBytes;
+            measuredBytes += chunk.length;
+            if (alreadyCounted == 0 && totalReceived > skipBytes) {
+              // Credit only the bytes past the skip threshold in this chunk.
+              measuredBytes = totalReceived - skipBytes;
+            }
           }
-        }
-      }
-
-      if (cancelRequested != null && cancelRequested()) return null;
-      if (startTime == null || measuredBytes == 0) return null;
-      final elapsedMs = DateTime.now().difference(startTime).inMilliseconds;
-      if (elapsedMs <= 0) return null;
-      return (measuredBytes * 8) / (elapsedMs / 1000) / 1e6;
+        },
+        onDone: () {
+          if (completer.isCompleted) return;
+          final start = startTime;
+          if (start == null || measuredBytes == 0) {
+            completer.complete(null);
+            return;
+          }
+          final elapsedMs =
+              DateTime.now().difference(start).inMilliseconds;
+          completer.complete(elapsedMs <= 0
+              ? null
+              : (measuredBytes * 8) / (elapsedMs / 1000) / 1e6);
+        },
+        onError: (Object _) {
+          if (!completer.isCompleted) completer.complete(null);
+        },
+        cancelOnError: true,
+      );
+      onSubscription?.call(sub);
+      return await completer.future;
     } catch (_) {
       return null;
     }
@@ -228,12 +243,21 @@ Future<double?> _downloadWithClient(
     // the response stream so it can't keep consuming bandwidth while the
     // fallback is measured.
     var cancelRequested = false;
+    StreamSubscription<List<int>>? recoverySub;
     try {
-      results.add(await singleRequest(primary,
-              cancelRequested: () => cancelRequested)
-          .timeout(const Duration(seconds: 8)));
+      results.add(await singleRequest(
+        primary,
+        cancelRequested: () => cancelRequested,
+        onSubscription: (sub) {
+          recoverySub = sub;
+          if (cancelRequested) sub.cancel(); // Timed out while connecting.
+        },
+      ).timeout(const Duration(seconds: 8)));
     } on TimeoutException {
+      // Cancel the active subscription immediately so a stalled stream
+      // can't consume bandwidth concurrently with the fallback measurement.
       cancelRequested = true;
+      recoverySub?.cancel();
     } catch (_) {
       // Recovery attempt failed; fall through to the fallback URL.
     }

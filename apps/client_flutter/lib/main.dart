@@ -210,14 +210,15 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       int generation, Future<String> collectedOnNetwork) async {
     final collectedKey = await collectedOnNetwork;
     final currentKey = await _scanCache.currentNetworkKey();
-    if (!mounted || generation != _scanGeneration) return;
-    _networkKey = currentKey;
     if (collectedKey != 'unknown') {
-      // Remember which network the displayed devices belong to, so a later
-      // failed scan can revalidate them instead of silently retaining
-      // devices from a different network.
+      // Bind displayed results to their collection network. This is a fact
+      // about the collected devices, so it holds even if this scan was
+      // superseded by a rescan: the devices on screen still belong to this
+      // network until a newer scan renders its own results.
       _devicesNetworkKey = collectedKey;
     }
+    if (!mounted || generation != _scanGeneration) return;
+    _networkKey = currentKey;
     if (collectedKey == 'unknown' || currentKey == 'unknown') {
       // Network identity could not be established: skip persistence rather
       // than attributing devices to an unidentified network.
@@ -277,9 +278,12 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       // instead of recommending devices from the wrong network.
       final currentKey = await _scanCache.currentNetworkKey();
       if (!mounted || generation != _scanGeneration) return;
-      final stale = _devicesNetworkKey != null &&
+      // Retained results are kept only when they can be positively verified
+      // as belonging to the current network; an unknown binding (e.g. the
+      // persist task was superseded before it resolved) means discard.
+      final stale = _devices.isNotEmpty &&
           currentKey != 'unknown' &&
-          currentKey != _devicesNetworkKey;
+          (_devicesNetworkKey == null || _devicesNetworkKey != currentKey);
       setState(() {
         if (stale) {
           _devices = [];
