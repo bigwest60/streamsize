@@ -31,23 +31,8 @@ class RecommendationEngine {
       }
     }
 
-    final a = assumptions;
     final downloadDemand =
-        (scenario.simultaneous4kStreams * a.stream4kDownloadMbps) +
-        (scenario.simultaneousHdStreams * a.streamHdDownloadMbps) +
-        (scenario.simultaneousVideoCalls * a.videoCallDownloadMbps) +
-        (scenario.remoteWorkers * a.remoteWorkerDownloadMbps) +
-        (scenario.onlineGamers * a.gamerDownloadMbps) +
-        _downloadHabitLoad(scenario.largeDownloadHabit) +
-        _deviceBaselineDownloadWeighted(maxConfidenceByCategory, detectedCounts) +
-        a.homeProfileDownloadMbps(scenario.homeProfile) +
-        a.concurrencyOverheadMbps(
-          streams4k: scenario.simultaneous4kStreams,
-          streamsHd: scenario.simultaneousHdStreams,
-          videoCalls: scenario.simultaneousVideoCalls,
-          remoteWorkers: scenario.remoteWorkers,
-          gamers: scenario.onlineGamers,
-        );
+        _downloadDemandMbps(scenario, detectedCounts, maxConfidenceByCategory);
 
     final uploadDemand = _uploadDemandMbps(scenario, detectedCounts);
 
@@ -109,15 +94,18 @@ class RecommendationEngine {
     // user knows to verify a cheaper plan's upload before switching.
     final uploadBlocksDownsize =
         stepsDown > 0 && recommendedUploadCapacity < requiredUpload;
-    // Tier-index comparison with a documented near-equivalence tolerance:
-    // a 940 Mbps plan (gigabit tier, within 10% of nominal) is not flagged
-    // as undersized against a 1000 Mbps recommendation, but a genuinely
-    // slower plan (50 Mbps on the 100 Mbps rung) still is.
+    // Undersizing is judged against the *modeled demand* (pre-tier), not
+    // the rounded-up tier: a 200 Mbps plan whose household peaks at 155
+    // Mbps covers the demand and must not be flagged just because the
+    // purchasable tier is 300. Near-equivalence still applies: a plan
+    // within 10% of the recommended tier's nominal speed (940 Mbps is the
+    // gigabit tier) is not flagged as undersized against it.
+    final requiredDownload = _downloadDemandWithHeadroomMbps(scenario);
     final recommendedNominal = BandwidthAssumptions.downloadTiers[recommendedTier];
     final currentIsNearEquivalent = currentPlan.downloadMbps >=
         recommendedNominal * (1 - assumptions.advertisedSpeedEquivalenceTolerance);
-    final needsUpgrade = recommendedTier > currentTier ||
-        (recommendedTier == currentTier && !currentIsNearEquivalent);
+    final needsUpgrade = currentPlan.downloadMbps < requiredDownload &&
+        !currentIsNearEquivalent;
     // An assumed tier pairing is not proof of upload adequacy: the user's
     // actual upload speed is never collected, and a real 300 Mbps plan may
     // pair with 10 Mbps upload. A matched-tier plan therefore carries an
@@ -182,6 +170,52 @@ class RecommendationEngine {
       counts.update(device.category, (value) => value + 1, ifAbsent: () => 1);
     }
     return counts;
+  }
+
+  /// Raw modeled download demand (Mbps) before headroom or tier rounding.
+  ///
+  /// Single source of truth shared by [buildRecommendation] and
+  /// [estimateSavings] so the undersizing check compares a household's
+  /// actual demand, not the rounded-up purchasable tier.
+  int _downloadDemandMbps(
+    HouseholdScenario scenario,
+    Map<DeviceCategory, int> detectedCounts,
+    Map<DeviceCategory, ConfidenceScore> maxConfidenceByCategory,
+  ) {
+    final a = assumptions;
+    return (scenario.simultaneous4kStreams * a.stream4kDownloadMbps) +
+        (scenario.simultaneousHdStreams * a.streamHdDownloadMbps) +
+        (scenario.simultaneousVideoCalls * a.videoCallDownloadMbps) +
+        (scenario.remoteWorkers * a.remoteWorkerDownloadMbps) +
+        (scenario.onlineGamers * a.gamerDownloadMbps) +
+        _downloadHabitLoad(scenario.largeDownloadHabit) +
+        _deviceBaselineDownloadWeighted(maxConfidenceByCategory, detectedCounts) +
+        a.homeProfileDownloadMbps(scenario.homeProfile) +
+        a.concurrencyOverheadMbps(
+          streams4k: scenario.simultaneous4kStreams,
+          streamsHd: scenario.simultaneousHdStreams,
+          videoCalls: scenario.simultaneousVideoCalls,
+          remoteWorkers: scenario.remoteWorkers,
+          gamers: scenario.onlineGamers,
+        );
+  }
+
+  /// Modeled download demand with headroom applied but *before* rounding to
+  /// a purchasable tier. This is the speed a household actually peaks at.
+  int _downloadDemandWithHeadroomMbps(HouseholdScenario scenario) {
+    final detectedCounts = <DeviceCategory, int>{};
+    final maxConfidenceByCategory = <DeviceCategory, ConfidenceScore>{};
+    for (final device in scenario.devices) {
+      if (device.category == DeviceCategory.unknown) continue;
+      detectedCounts.update(device.category, (value) => value + 1, ifAbsent: () => 1);
+      final existing = maxConfidenceByCategory[device.category];
+      if (existing == null || device.confidence.index > existing.index) {
+        maxConfidenceByCategory[device.category] = device.confidence;
+      }
+    }
+    return _withHeadroom(
+      _downloadDemandMbps(scenario, detectedCounts, maxConfidenceByCategory),
+    );
   }
 
   /// Upload capacity paired with a download-tier ladder index. The upload

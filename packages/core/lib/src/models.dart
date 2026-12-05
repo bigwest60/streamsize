@@ -233,9 +233,12 @@ class SavingsEstimate {
   /// upload speed before switching.
   final bool downgradeBlockedByUpload;
 
-  /// True when the recommended tier sits *above* the current plan's tier on
-  /// the ladder. Computed by tier index, not raw speed, so a 940 Mbps plan
-  /// is not flagged as undersized against the 1000 Mbps tier.
+  /// True when the current plan's speed falls below the household's
+  /// *modeled* download demand (pre-tier). Judged against actual demand,
+  /// not the rounded-up purchasable tier, so a 200 Mbps plan that covers a
+  /// 155 Mbps peak is not flagged just because the tier is 300. A
+  /// near-equivalence tolerance keeps a 940 Mbps plan from being flagged
+  /// against the 1000 Mbps tier.
   final bool needsUpgrade;
 
   /// True when the current plan matches the recommended download tier but

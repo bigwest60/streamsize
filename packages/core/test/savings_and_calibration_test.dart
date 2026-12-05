@@ -183,11 +183,12 @@ void main() {
       expect(savings.estimatedMonthlySavings, 0);
     });
 
-    test('flags a genuinely slower plan on the same tier rung', () {
-      // A real 50 Mbps plan is not the 100 Mbps tier: it must be flagged
-      // as undersized, not silently rounded up.
-      final minimal = scenario(
-        streams4k: 0,
+    test('flags a genuinely slower plan below the modeled demand', () {
+      // One 4K stream + medium-home baseline peaks around 65 Mbps with
+      // headroom, so a real 50 Mbps plan is undersized — it is not
+      // silently rounded up to the 100 Mbps tier.
+      final slower = scenario(
+        streams4k: 1,
         streamsHd: 0,
         videoCalls: 0,
         remoteWorkers: 0,
@@ -195,26 +196,33 @@ void main() {
         cloudBackup: false,
         cameras: 0,
         habit: LargeDownloadHabit.rarely,
-        homeProfile: HomeProfile.small,
       );
-      final rec = engine.buildRecommendation(minimal);
+      final rec = engine.buildRecommendation(slower);
       expect(rec.downloadMbps, 100);
 
       final savings = engine.estimateSavings(
-        minimal,
+        slower,
         const CurrentPlan(downloadMbps: 50, monthlyPrice: 40),
       );
       expect(savings.needsUpgrade, isTrue);
       expect(savings.isOverpaying, isFalse);
     });
 
-    test('flags a 200 Mbps plan against a 300 Mbps recommendation', () {
-      // 200 is well below the 300 tier nominal (270 with the 10% tolerance).
-      final savings = engine.estimateSavings(
+    test('does not flag an intermediate plan that covers the modeled demand', () {
+      // lowUploadScenario peaks around 155 Mbps with headroom; a 200 Mbps
+      // plan covers that even though the purchasable tier is 300.
+      final covering = engine.estimateSavings(
         lowUploadScenario(),
         const CurrentPlan(downloadMbps: 200, monthlyPrice: 55),
       );
-      expect(savings.needsUpgrade, isTrue);
+      expect(covering.needsUpgrade, isFalse);
+
+      // A 100 Mbps plan does *not* cover the same demand.
+      final short = engine.estimateSavings(
+        lowUploadScenario(),
+        const CurrentPlan(downloadMbps: 100, monthlyPrice: 45),
+      );
+      expect(short.needsUpgrade, isTrue);
     });
 
     test('flags matched-tier plans whose upload demand exceeds tier capacity', () {
