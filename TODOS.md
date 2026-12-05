@@ -4,7 +4,14 @@ Deferred work items captured during engineering review sessions.
 
 ---
 
-## Scan results persistence across restarts
+## ~~Scan results persistence across restarts~~ ✅ Done
+
+Implemented in `lib/services/scan_cache_service.dart`: scans + user category
+overrides persist to JSON in the app-support directory, keyed by network
+(/24 prefix). Cached results render immediately on launch while discovery
+refreshes in the background; a "Rescan network" button forces a fresh scan.
+
+<details><summary>Original spec</summary>
 
 **What:** Persist the last scan result + user category corrections to local storage
 (SharedPreferences or JSON file). On subsequent launches, show persisted result immediately
@@ -25,6 +32,8 @@ results are keyed by network (SSID or subnet) to avoid showing stale data when t
 moves to a different network.
 
 **Depends on / blocked by:** NWBrowser mDNS implementation (this PR).
+
+</details>
 
 ---
 
@@ -50,7 +59,15 @@ Extracting the results step restores readability and makes each widget independe
 
 ---
 
-## Speed test endpoint versioning
+## ~~Speed test endpoint versioning~~ ✅ Done
+
+Implemented in `lib/services/speed_test_service.dart`: a session-cached HEAD
+smoke test against the Cloudflare endpoint runs before the first measurement.
+On failure, Cloudflare measurement is skipped (download falls back to OVH,
+upload returns null) and the UI shows "Speed test endpoint unavailable"
+rather than a generic failure.
+
+<details><summary>Original spec</summary>
 
 **What:** Add a lightweight smoke-test before the first speed test run — a HEAD request
 to the Cloudflare endpoint to verify it's responding with 200. Cache the result for the
@@ -72,5 +89,7 @@ and skip to fallback. OVH fallback has a stable URL contract (documented resourc
 **Priority:** P2 (nice-to-have, not launch-blocking)
 
 **Depends on / blocked by:** NWBrowser mDNS implementation (this PR).
+
+</details>
 
 ---

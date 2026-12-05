@@ -8,6 +8,10 @@ const _kPrimaryDownload =
 const _kFallbackDownload = 'https://proof.ovh.net/files/10Mb.dat';
 const _kPrimaryUpload = 'https://speed.cloudflare.com/__up';
 
+/// Lightweight HEAD probe used to verify the Cloudflare endpoint contract
+/// still holds before spending 30s of measurement traffic on it.
+const _kSmokeUrl = 'https://speed.cloudflare.com/__down?measId=0&bytes=0';
+
 /// Measures real download/upload throughput against Cloudflare's speed test
 /// endpoints. Returns Mbps as a plain double, or null on any error
 /// (timeout, VPN, captive portal, HTTP error).
@@ -17,43 +21,109 @@ class SpeedTestService {
 
   final http.Client? _testClient;
 
-  Future<double?> measureDownload() {
+  /// Session-cached smoke-test result for the Cloudflare primary endpoint.
+  bool? _primaryEndpointOk;
+
+  /// True once the smoke test has confirmed the primary endpoint is down.
+  /// Callers can use this to show a specific "endpoint unavailable" message
+  /// instead of a generic failure.
+  bool get primaryEndpointUnavailable => _primaryEndpointOk == false;
+
+  /// HEAD request against the primary endpoint; caches the outcome for the
+  /// session. Returns true when the endpoint answers 200.
+  Future<bool> _smokeTest(http.Client client) async {
+    if (_primaryEndpointOk != null) return _primaryEndpointOk!;
+    try {
+      final request = http.Request('HEAD', Uri.parse(_kSmokeUrl));
+      final response = await client
+          .send(request)
+          .timeout(const Duration(seconds: 5));
+      await response.stream.drain<void>();
+      if (response.statusCode == 200) {
+        _primaryEndpointOk = true;
+        return true;
+      }
+      debugPrint(
+          'SpeedTestService: endpoint smoke-test failed: ${response.statusCode}');
+    } catch (e) {
+      debugPrint('SpeedTestService: endpoint smoke-test failed: $e');
+    }
+    _primaryEndpointOk = false;
+    return false;
+  }
+
+  /// Runs the smoke test with a short-lived client (isolate path).
+  Future<bool> _smokeTestEphemeral() async {
+    if (_primaryEndpointOk != null) return _primaryEndpointOk!;
+    final client = http.Client();
+    try {
+      return await _smokeTest(client);
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<double?> measureDownload() async {
     final client = _testClient;
     if (client != null) {
       // In tests: run directly with injected client, no isolate.
-      return _downloadWithClient(client, _kPrimaryDownload, _kFallbackDownload);
+      final primaryOk = await _smokeTest(client);
+      return _downloadWithClient(client, _kPrimaryDownload, _kFallbackDownload,
+          usePrimary: primaryOk);
     }
-    return compute(_downloadIsolate, null)
+    final primaryOk = await _smokeTestEphemeral();
+    return compute(_downloadIsolate, primaryOk)
         .timeout(const Duration(seconds: 30), onTimeout: () => null)
         .catchError((_) => null as double?);
   }
 
-  Future<double?> measureUpload() {
+  Future<double?> measureUpload() async {
     final client = _testClient;
     if (client != null) {
-      return _uploadWithClient(client, _kPrimaryUpload);
+      final primaryOk = await _smokeTest(client);
+      return _uploadWithClient(client, _kPrimaryUpload, usePrimary: primaryOk);
     }
-    return compute(_uploadIsolate, null)
+    final primaryOk = await _smokeTestEphemeral();
+    return compute(_uploadIsolate, primaryOk)
         .timeout(const Duration(seconds: 30), onTimeout: () => null)
         .catchError((_) => null as double?);
   }
 }
 
-// -- Isolate entry points: top-level functions; create their own http.Client. --
+// -- Isolate entry points: top-level functions; create their own http.Client
+// and always close it so sockets/file handles don't leak. --
 
-Future<double?> _downloadIsolate(void _) =>
-    _downloadWithClient(http.Client(), _kPrimaryDownload, _kFallbackDownload);
+Future<double?> _downloadIsolate(bool usePrimary) async {
+  final client = http.Client();
+  try {
+    return await _downloadWithClient(
+        client, _kPrimaryDownload, _kFallbackDownload,
+        usePrimary: usePrimary);
+  } finally {
+    client.close();
+  }
+}
 
-Future<double?> _uploadIsolate(void _) =>
-    _uploadWithClient(http.Client(), _kPrimaryUpload);
+Future<double?> _uploadIsolate(bool usePrimary) async {
+  final client = http.Client();
+  try {
+    return await _uploadWithClient(client, _kPrimaryUpload,
+        usePrimary: usePrimary);
+  } finally {
+    client.close();
+  }
+}
 
 // -- Shared measurement logic --
 
 /// Runs 3 parallel download requests using StreamedResponse.
 /// Skips the first 20% of bytes received (TCP slow-start avoidance).
-/// Returns median Mbps across successful requests; null if <2 succeed.
+/// Returns the median Mbps across successful requests; if fewer than 2
+/// primary requests succeed, the fallback URL is tried once. Returns null
+/// only when no request succeeds.
 Future<double?> _downloadWithClient(
-    http.Client client, String primary, String fallback) async {
+    http.Client client, String primary, String fallback,
+    {bool usePrimary = true}) async {
   Future<double?> singleRequest(String url) async {
     try {
       final request = http.Request('GET', Uri.parse(url));
@@ -88,15 +158,17 @@ Future<double?> _downloadWithClient(
     }
   }
 
-  // Try primary; fall back on failure.
-  final results = await Future.wait(
-    [
-      singleRequest(primary),
-      singleRequest(primary),
-      singleRequest(primary),
-    ],
-    eagerError: false,
-  );
+  // Try primary; fall back on failure or when the smoke test flagged it down.
+  final results = usePrimary
+      ? await Future.wait(
+          [
+            singleRequest(primary),
+            singleRequest(primary),
+            singleRequest(primary),
+          ],
+          eagerError: false,
+        )
+      : <double?>[];
 
   final valid = results.whereType<double>().toList();
 
@@ -114,7 +186,9 @@ Future<double?> _downloadWithClient(
 /// Sends 3 parallel 5 MB POSTs and measures upload throughput.
 /// Returns median Mbps; null if all requests fail.
 /// Note: no upload fallback URL — Cloudflare failure returns null.
-Future<double?> _uploadWithClient(http.Client client, String url) async {
+Future<double?> _uploadWithClient(http.Client client, String url,
+    {bool usePrimary = true}) async {
+  if (!usePrimary) return null; // No upload fallback URL exists.
   final payload = Uint8List(5 * 1024 * 1024); // 5 MB of zeros
 
   Future<double?> singleUpload() async {

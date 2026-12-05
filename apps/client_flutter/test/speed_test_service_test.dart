@@ -1,0 +1,91 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:streamsize_client/services/speed_test_service.dart';
+
+void main() {
+  test('download skips Cloudflare primary when smoke test fails', () async {
+    final requested = <String>[];
+    final service = SpeedTestService(
+      client: MockClient((request) async {
+        requested.add('${request.method} ${request.url}');
+        if (request.method == 'HEAD') {
+          return http.Response('', 500);
+        }
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    await service.measureDownload();
+
+    expect(service.primaryEndpointUnavailable, isTrue);
+    expect(
+      requested.any((r) => r.contains('__down?measId=0&bytes=10000000')),
+      isFalse,
+      reason: 'primary measurement must be skipped when endpoint is down',
+    );
+    expect(
+      requested.any((r) => r.contains('proof.ovh.net')),
+      isTrue,
+      reason: 'OVH fallback should still be attempted',
+    );
+  });
+
+  test('download uses Cloudflare primary when smoke test passes', () async {
+    final requested = <String>[];
+    final service = SpeedTestService(
+      client: MockClient((request) async {
+        requested.add('${request.method} ${request.url}');
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    await service.measureDownload();
+
+    expect(service.primaryEndpointUnavailable, isFalse);
+    expect(
+      requested.any((r) =>
+          r.startsWith('GET https://speed.cloudflare.com/__down') &&
+          r.contains('bytes=10000000')),
+      isTrue,
+    );
+  });
+
+  test('upload returns null without hitting Cloudflare when endpoint is down',
+      () async {
+    final requested = <String>[];
+    final service = SpeedTestService(
+      client: MockClient((request) async {
+        requested.add('${request.method} ${request.url}');
+        if (request.method == 'HEAD') {
+          return http.Response('', 500);
+        }
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    final result = await service.measureUpload();
+
+    expect(result, isNull);
+    expect(requested.any((r) => r.startsWith('POST')), isFalse);
+  });
+
+  test('smoke test result is cached for the session', () async {
+    final requested = <String>[];
+    final service = SpeedTestService(
+      client: MockClient((request) async {
+        requested.add('${request.method} ${request.url}');
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    await service.measureDownload();
+    await service.measureDownload();
+
+    expect(
+      requested.where((r) => r.startsWith('HEAD')).length,
+      1,
+      reason: 'smoke test should run once per session',
+    );
+  });
+}

@@ -66,7 +66,7 @@ Streamsize is intended to give users a clearer and more honest recommendation.
 - improve the recommendation model and confidence scoring
 - make results easier to share/export
 - improve accessibility and platform polish
-- native mDNS scanning for Windows and Linux (currently macOS-only)
+- expand mDNS service-type coverage on the Windows/Linux Dart fallback
 
 ### Later
 - Android support
@@ -92,8 +92,8 @@ packages/platform_discovery/   Discovery abstraction and current mock implementa
 | Platform | Status | Notes |
 | -------- | ------ | ----- |
 | macOS | Best supported | Native mDNS device scanning via Swift plugin |
-| Windows | Usable | No auto-scan; add devices manually for accurate results |
-| Linux | Usable | No auto-scan; add devices manually for accurate results |
+| Windows | Usable | mDNS scanning via pure-Dart fallback |
+| Linux | Usable | mDNS scanning via pure-Dart fallback |
 | iOS | Planned | Not yet ready |
 | Android | Planned | Not yet ready |
 
@@ -149,7 +149,7 @@ flutter run -d linux
 
 ### Windows and Linux notes
 
-- The app runs fully on Windows and Linux, but **automatic network device scanning** is currently macOS-only (it uses a native Swift mDNS plugin). On Windows and Linux, the scan step shows a clear prompt to add devices manually — the recommendation is still accurate.
+- The app runs fully on Windows and Linux, and **automatic network device scanning** works on both: macOS uses the native Swift mDNS plugin, while Windows and Linux use a pure-Dart mDNS fallback. If a scan finds nothing on your network, the scan step shows a clear prompt to add devices manually — the recommendation is still accurate.
 - The Linux window title and app ID have been set to **Streamsize** / `com.streamsize.streamsize`.
 - The Windows window title has been set to **Streamsize**.
 - Window background colors match the app's warm theme on all three platforms.

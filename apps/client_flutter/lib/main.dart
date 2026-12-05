@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:streamsize_core/streamsize_core.dart';
 import 'package:streamsize_platform_discovery/streamsize_platform_discovery.dart';
 import 'services/export_service.dart';
+import 'services/scan_cache_service.dart';
 import 'services/speed_test_service.dart';
 import 'widgets/add_device_modal.dart';
 import 'widgets/results_step.dart';
@@ -71,10 +72,18 @@ class RecommendationFlowPage extends StatefulWidget {
 class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   final _engine = RecommendationEngine();
   final _speedTest = SpeedTestService();
+  final _scanCache = ScanCacheService();
   late final DiscoveryService _discovery;
   late HouseholdScenario _scenario;
   List<DetectedDevice> _devices = [];
   final List<DetectedDevice> _manualDevices = [];
+
+  /// User category corrections keyed by device display name, persisted so
+  /// they survive restarts (see TODOS.md: scan results persistence).
+  final Map<String, DeviceCategory> _categoryOverrides = {};
+  String? _networkKey;
+  bool _scanCompleted = false;
+  bool _cachedResultsShown = false;
   bool _isScanning = true;
   bool _isSpeedTesting = false;
   bool _platformSupportsScan = true;
@@ -113,7 +122,48 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     super.initState();
     _discovery = widget.discovery ?? MDNSDiscoveryService();
     _scenario = _defaultScenario();
-    _discoverDevices();
+    // Kick off the cache read and a fresh discovery concurrently. The cache
+    // (when it matches the current network) renders immediately; discovery
+    // then refreshes the list in the background. Neither blocks the other.
+    unawaited(_loadCachedScan());
+    unawaited(_discoverDevices());
+  }
+
+  /// Apply the persisted scan when it matches the current network, unless a
+  /// fresh discovery already finished first.
+  Future<void> _loadCachedScan() async {
+    final networkKey = await _scanCache.currentNetworkKey();
+    final cached = await _scanCache.load();
+    if (!mounted || _scanCompleted) return;
+    _networkKey = networkKey;
+    if (cached != null &&
+        cached.networkKey == networkKey &&
+        cached.devices.isNotEmpty) {
+      _categoryOverrides.addAll(cached.overrides);
+      setState(() {
+        _devices = cached.devices.map(_applyOverride).toList();
+        _isScanning = false;
+        _scenario = _scenario.copyWith(devices: _allDevices);
+        _cachedResultsShown = true;
+      });
+    }
+  }
+
+  DetectedDevice _applyOverride(DetectedDevice device) {
+    final override = _categoryOverrides[device.displayName];
+    if (override == null || override == device.category) return device;
+    return device.copyWith(category: override);
+  }
+
+  Future<void> _persistScan() async {
+    final key = _networkKey ?? await _scanCache.currentNetworkKey();
+    _networkKey = key;
+    await _scanCache.save(CachedScan(
+      networkKey: key,
+      savedAt: DateTime.now(),
+      devices: _devices,
+      overrides: Map.of(_categoryOverrides),
+    ));
   }
 
   Future<void> _discoverDevices() async {
@@ -122,11 +172,14 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     debugPrint('[main.dart] discovered ${result.devices.length} devices, platformSupportsScan=${result.platformSupportsScan}');
     if (!mounted) return;
     setState(() {
-      _devices = List<DetectedDevice>.from(result.devices);
+      _devices = result.devices.map(_applyOverride).toList();
       _platformSupportsScan = result.platformSupportsScan;
       _isScanning = false;
+      _scanCompleted = true;
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
+    unawaited(_persistScan());
+    if (_cachedResultsShown) return; // Cached results were already announced.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (!WidgetsBinding.instance.semanticsEnabled) return;
@@ -160,12 +213,26 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _speedTestRunId++;
       _isSpeedTesting = false;
       _isScanning = true;
+      _scanCompleted = false;
+      _cachedResultsShown = false;
       _scenario = _defaultScenario();
     });
     _discoverDevices();
   }
 
+  /// User-initiated refresh of the device scan (rescan affordance for the
+  /// persisted-results fast path).
+  void _rescan() {
+    if (_isScanning) return;
+    setState(() {
+      _isScanning = true;
+      _scanCompleted = false;
+    });
+    _discoverDevices();
+  }
+
   void _onCategoryChanged(DetectedDevice device, DeviceCategory category) {
+    _categoryOverrides[device.displayName] = category;
     setState(() {
       final di = _devices.indexWhere((d) => d.displayName == device.displayName);
       if (di >= 0) {
@@ -177,6 +244,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       }
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
+    unawaited(_persistScan());
   }
 
   Future<void> _addDeviceManually() async {
@@ -198,11 +266,23 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     ]);
     if (!mounted) return;
     if (runId != _speedTestRunId) return;
+    final bothFailed = results[0] == null && results[1] == null;
     setState(() {
       _measuredDownloadMbps = results[0];
       _measuredUploadMbps = results[1];
       _isSpeedTesting = false;
     });
+    if (bothFailed && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _speedTest.primaryEndpointUnavailable
+                ? 'Speed test endpoint unavailable. Please try again later.'
+                : 'Speed test unavailable. Please check your connection.',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _shareText(PlanRecommendation recommendation) async {
@@ -247,6 +327,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
         platformSupportsScan: _platformSupportsScan,
         onCategoryChanged: _onCategoryChanged,
         onAddDeviceManually: _addDeviceManually,
+        onRescan: _rescan,
       ),
       _UsageStep(
         scenario: _scenario,
@@ -743,6 +824,7 @@ class _DevicesStep extends StatelessWidget {
     required this.platformSupportsScan,
     required this.onCategoryChanged,
     required this.onAddDeviceManually,
+    required this.onRescan,
   });
 
   final List<DetectedDevice> devices;
@@ -750,6 +832,7 @@ class _DevicesStep extends StatelessWidget {
   final bool platformSupportsScan;
   final void Function(DetectedDevice device, DeviceCategory category) onCategoryChanged;
   final VoidCallback onAddDeviceManually;
+  final VoidCallback onRescan;
 
   @override
   Widget build(BuildContext context) {
@@ -771,7 +854,7 @@ class _DevicesStep extends StatelessWidget {
           Semantics(
             label: platformSupportsScan
                 ? 'No devices detected. The scan finished but found nothing. Add your devices manually below.'
-                : 'Network scan not available. Automatic scanning is only on macOS. Add your devices manually below.',
+                : 'Network scan not available on this device. Add your devices manually below.',
             container: true,
             child: ExcludeSemantics(
               child: Container(
@@ -794,7 +877,7 @@ class _DevicesStep extends StatelessWidget {
                   Text(
                     platformSupportsScan
                         ? 'The scan finished but found nothing. This can happen on networks with mDNS isolation. Tap "Add a device manually" below to list your devices — the recommendation will still be accurate.'
-                        : 'Automatic network scanning is available on macOS only. Tap "Add a device manually" below to list your devices — the recommendation will still be accurate.',
+                        : 'Automatic network scanning is not available on this device. Tap "Add a device manually" below to list your devices — the recommendation will still be accurate.',
                     style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
                     textAlign: TextAlign.center,
                   ),
@@ -876,6 +959,20 @@ class _DevicesStep extends StatelessWidget {
               label: Semantics(
                 label: addLabel,
                 child: const Text('Add a device manually'),
+              ),
+            ),
+          );
+        }),
+        Builder(builder: (context) {
+          const rescanLabel = 'Run the network scan again';
+          return Tooltip(
+            message: rescanLabel,
+            child: TextButton.icon(
+              onPressed: isScanning ? null : onRescan,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: Semantics(
+                label: rescanLabel,
+                child: Text(isScanning ? 'Scanning...' : 'Rescan network'),
               ),
             ),
           );
@@ -1005,12 +1102,17 @@ class _UsageStep extends StatelessWidget {
                 },
               ),
               const SizedBox(height: 8),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Cloud backup or always-on sync'),
-                subtitle: const Text('Turn this on for photo backup, NAS sync, or creator-style upload workflows.'),
-                value: scenario.cloudBackupEnabled,
-                onChanged: onCloudBackupChanged,
+              // Transparent Material so the tile's ink splash paints above
+              // the SpotlightCard's decorated background (debug assertion).
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Cloud backup or always-on sync'),
+                  subtitle: const Text('Turn this on for photo backup, NAS sync, or creator-style upload workflows.'),
+                  value: scenario.cloudBackupEnabled,
+                  onChanged: onCloudBackupChanged,
+                ),
               ),
             ],
           ),
