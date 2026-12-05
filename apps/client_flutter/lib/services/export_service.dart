@@ -15,7 +15,8 @@ String? savingsSummaryLine(SavingsEstimate? savings) {
   if (savings.isOverpaying) {
     return 'Estimated savings by downsizing from ${savings.currentDownloadMbps} Mbps to '
         '${savings.recommendedDownloadMbps} Mbps: ~\$${_money(savings.estimatedMonthlySavings)}/mo '
-        '(~\$${_money(savings.estimatedAnnualSavings)}/yr) - estimate based on typical ISP tier pricing.';
+        '(~\$${_money(savings.estimatedAnnualSavings)}/yr) - estimate based on typical ISP tier '
+        'pricing and upload pairing; confirm the cheaper plan\'s upload speed before switching.';
   }
   if (savings.downgradeBlockedByUpload) {
     return 'Your ${savings.currentDownloadMbps} Mbps plan may cost more than your household needs, '

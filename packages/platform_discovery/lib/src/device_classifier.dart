@@ -55,28 +55,52 @@ DetectedDevice classifyDevice(String serviceName) {
 /// Deduplicates devices that advertise more than one Bonjour service type.
 ///
 /// A single physical device can respond on several service types at once
-/// (a printer on `_ipp` and `_printer`, a Sonos player on `_sonos` and
-/// `_airplay`, an Apple TV on `_airplay` and `_raop`). Each response would
-/// otherwise become its own [DetectedDevice] and be counted multiple times
-/// in the recommendation — even though the service types classify the same
-/// host into different categories (e.g. `_airplay` → tv vs `_raop` →
-/// smartHome). Keeps the first record per host name, matched
-/// case-insensitively.
+/// (a printer on `_ipp` and `_printer`, an Apple TV on `_airplay` and
+/// `_raop`). Each response would otherwise become its own [DetectedDevice]
+/// and be counted multiple times in the recommendation — even though the
+/// service types classify the same host into different categories (e.g.
+/// `_airplay` → tv vs `_raop` → smartHome).
+///
+/// Resolution is deterministic and independent of discovery timing: records
+/// are grouped by host name (case-insensitive) and the most informative
+/// classification wins, ranked by [_categorySpecificityRank] then by
+/// confidence. For same-host collisions this prefers `tv` over `smartHome`
+/// (an Apple TV seen on `_raop` before `_airplay` is still a TV); devices
+/// whose service types use different host names (e.g. Sonos) are not
+/// collapsed — see the limitation below.
 ///
 /// Limitation: this matches on the advertised host name, not a resolved
 /// device identity (IP address). Two services of one device that use
-/// different host names (e.g. Sonos on `_sonos` vs its AirPlay name) are
-/// not collapsed, and two distinct devices sharing a host name would be.
-/// Full identity dedup requires A/AAAA resolution on both discovery paths
-/// (including the native Swift plugin) — see TODOS.md.
+/// different host names are not collapsed, and two distinct devices sharing
+/// a host name would be. Full identity dedup requires A/AAAA resolution on
+/// both discovery paths (including the native Swift plugin) — see TODOS.md.
 List<DetectedDevice> deduplicateDevices(Iterable<DetectedDevice> devices) {
-  final seen = <String>{};
-  final result = <DetectedDevice>[];
+  // Specificity rank: lower is more informative for a same-host collision.
+  // TV/streamer and storage/compute devices carry more meaningful load
+  // profiles than generic smart-home IoT; unknown is least informative.
+  int rank(DeviceCategory category) => switch (category) {
+        DeviceCategory.tv => 0,
+        DeviceCategory.nas => 1,
+        DeviceCategory.laptop => 2,
+        DeviceCategory.console => 3,
+        DeviceCategory.printer => 4,
+        DeviceCategory.camera => 5,
+        DeviceCategory.phone => 6,
+        DeviceCategory.tablet => 7,
+        DeviceCategory.smartHome => 8,
+        DeviceCategory.unknown => 9,
+      };
+
+  final byHost = <String, DetectedDevice>{};
   for (final device in devices) {
     final key = device.displayName.trim().toLowerCase();
-    if (seen.add(key)) {
-      result.add(device);
+    final existing = byHost[key];
+    if (existing == null ||
+        rank(device.category) < rank(existing.category) ||
+        (rank(device.category) == rank(existing.category) &&
+            device.confidence.index > existing.confidence.index)) {
+      byHost[key] = device;
     }
   }
-  return result;
+  return byHost.values.toList();
 }

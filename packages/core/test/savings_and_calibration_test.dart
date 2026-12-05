@@ -251,6 +251,37 @@ void main() {
       expect(rec.confidence, ConfidenceScore.high);
     });
 
+    test('unknown-category discoveries are not evidence for promotion', () {
+      // Two unclassified devices say nothing about what the home runs, so
+      // a measurement must not promote them to high confidence.
+      final unknownDevices = scenario(
+        devices: const [
+          DetectedDevice(
+            displayName: 'Mirror',
+            category: DeviceCategory.unknown,
+            confidence: ConfidenceScore.low,
+            connection: ConnectionType.wifi,
+          ),
+          DetectedDevice(
+            displayName: 'Bridge',
+            category: DeviceCategory.unknown,
+            confidence: ConfidenceScore.low,
+            connection: ConnectionType.wifi,
+          ),
+        ],
+        streams4k: 0,
+        streamsHd: 0,
+        videoCalls: 0,
+        remoteWorkers: 0,
+        gamers: 0,
+        cloudBackup: false,
+        cameras: 0,
+        habit: LargeDownloadHabit.rarely,
+      );
+      final rec = engine.buildRecommendation(unknownDevices, measuredDownloadMbps: 500);
+      expect(rec.confidence, isNot(ConfidenceScore.high));
+    });
+
     test('zero or negative measured speeds are ignored', () {
       final rec = engine.buildRecommendation(
         scenario(devices: const [_kHighConfidenceTv]),

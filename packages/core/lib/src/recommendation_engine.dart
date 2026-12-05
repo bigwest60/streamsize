@@ -305,9 +305,12 @@ class RecommendationEngine {
     // A measured line speed is evidence about the household's actual
     // connection, but it does not corroborate *demand* inputs: throughput
     // says nothing about how many streams or uploads the home runs. So it
-    // only promotes an estimate with substantive device or usage evidence
-    // (two or more devices, or heavy declared usage) to high confidence;
-    // a single device or a single declared activity stays at medium.
+    // only promotes an estimate with substantive evidence about the
+    // household itself — two or more *classified* devices (unknown-category
+    // discoveries are not evidence of what the home runs) or declared heavy
+    // usage. A single device or a single declared activity stays at medium.
+    final classifiedDeviceCount =
+        scenario.devices.where((d) => d.category != DeviceCategory.unknown).length;
     final substantiveUsage =
         (scenario.simultaneous4kStreams +
             scenario.simultaneousHdStreams +
@@ -318,7 +321,7 @@ class RecommendationEngine {
         scenario.securityCameraCount > 0 ||
         scenario.cloudBackupEnabled ||
         scenario.largeDownloadHabit != LargeDownloadHabit.rarely;
-    if (hasMeasuredSpeed && (totalDevices >= 2 || substantiveUsage)) {
+    if (hasMeasuredSpeed && (classifiedDeviceCount >= 2 || substantiveUsage)) {
       return ConfidenceScore.high;
     }
     if (totalDevices >= 1 || hasExplicitUsage) {

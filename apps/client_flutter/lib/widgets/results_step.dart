@@ -294,7 +294,7 @@ class _SavingsBanner extends StatelessWidget {
           Icons.savings_rounded,
           const Color(0xFF3FA56A),
           'You may be overpaying',
-          'You pay \$${_money(s.currentMonthlyPrice)}/mo for ${s.currentDownloadMbps} Mbps, but about ${s.recommendedDownloadMbps} Mbps fits your household. Estimated saving: \$${_money(s.estimatedMonthlySavings)}/mo (\$${_money(s.estimatedAnnualSavings)}/yr), based on typical ISP tier pricing.',
+          'You pay \$${_money(s.currentMonthlyPrice)}/mo for ${s.currentDownloadMbps} Mbps, but about ${s.recommendedDownloadMbps} Mbps fits your household. Estimated saving: \$${_money(s.estimatedMonthlySavings)}/mo (\$${_money(s.estimatedAnnualSavings)}/yr) — based on typical ISP tier pricing and upload pairing; confirm the cheaper plan\'s upload speed before switching.',
         ),
       var s when s.downgradeBlockedByUpload => (
           Icons.help_outline_rounded,
