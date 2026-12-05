@@ -124,9 +124,12 @@ class RecommendationEngine {
     // upload caveat whenever the household declares upload drivers
     // (cameras, calls, backups, NAS, remote work) *unless* a measured
     // upload speed establishes adequacy.
+    final detectedCameraCount =
+        scenario.devices.where((d) => d.category == DeviceCategory.camera).length;
     final hasDeclaredUploadDrivers = scenario.simultaneousVideoCalls > 0 ||
         scenario.remoteWorkers > 0 ||
         scenario.securityCameraCount > 0 ||
+        detectedCameraCount > 0 ||
         scenario.cloudBackupEnabled ||
         (_detectedCountsOf(scenario)[DeviceCategory.nas] ?? 0) > 0;
     final uploadEstablishedByMeasurement = measuredUploadMbps != null &&

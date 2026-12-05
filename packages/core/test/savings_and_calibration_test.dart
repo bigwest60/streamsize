@@ -260,6 +260,34 @@ void main() {
       expect(measured.matchedTierUploadUnverified, isTrue);
     });
 
+    test('detected cameras count as upload drivers even when undeclared', () {
+      // A camera discovered on the network (or added manually) with the
+      // declared camera counter left at zero still creates upload demand.
+      final detectedCamera = scenario(
+        devices: const [
+          DetectedDevice(
+            displayName: 'BackyardCam',
+            category: DeviceCategory.camera,
+            confidence: ConfidenceScore.high,
+            connection: ConnectionType.wifi,
+          ),
+        ],
+        streams4k: 0,
+        streamsHd: 0,
+        videoCalls: 0,
+        remoteWorkers: 0,
+        gamers: 0,
+        cloudBackup: false,
+        cameras: 0,
+        habit: LargeDownloadHabit.rarely,
+      );
+      final savings = engine.estimateSavings(
+        detectedCamera,
+        const CurrentPlan(downloadMbps: 300, monthlyPrice: 60),
+      );
+      expect(savings.matchedTierUploadUnverified, isTrue);
+    });
+
     test('savings are capped at the current monthly price', () {
       // Heavy household recommends gigabit; current plan is 2000 Mbps but
       // priced implausibly low: savings can never exceed the price paid.
