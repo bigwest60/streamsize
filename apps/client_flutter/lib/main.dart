@@ -142,13 +142,24 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
 
   /// Loads persisted category corrections. Corrections the user made while
   /// the read was in flight win (putIfAbsent), so a slow load can't clobber
-  /// a newer choice.
+  /// a newer choice. Loaded corrections are applied to whatever results are
+  /// displayed, even when the cache read was superseded by a rescan, so
+  /// saved categories are never lost for the session.
   Future<void> _loadOverrides() async {
     final loaded = await _scanCache.loadOverrides();
     if (!mounted) return;
+    var added = false;
     for (final entry in loaded.entries) {
-      _categoryOverrides.putIfAbsent(entry.key, () => entry.value);
+      if (!_categoryOverrides.containsKey(entry.key)) {
+        _categoryOverrides[entry.key] = entry.value;
+        added = true;
+      }
     }
+    if (!added) return;
+    setState(() {
+      _devices = _devices.map(_applyOverride).toList();
+      _scenario = _scenario.copyWith(devices: _allDevices);
+    });
   }
 
   /// Restore persisted state: category corrections are network-independent
@@ -170,13 +181,6 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
         cached == null ||
         cached.networkKey != networkKey ||
         cached.devices.isEmpty) {
-      if (_scanCompleted && !superseded && _categoryOverrides.isNotEmpty) {
-        // Re-apply corrections to the fresh results.
-        setState(() {
-          _devices = _devices.map(_applyOverride).toList();
-          _scenario = _scenario.copyWith(devices: _allDevices);
-        });
-      }
       return;
     }
     setState(() {
@@ -218,10 +222,19 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       return;
     }
     if (collectedKey != currentKey) {
-      // The network changed while this scan was running: the devices belong
-      // to the old network and must not be saved under the new key.
+      // The network changed while this scan was running: the displayed
+      // results belong to the old network. Drop them and rescan on the
+      // current network instead of recommending stale devices.
       debugPrint(
-          '[main.dart] skipping scan persist: network changed during scan');
+          '[main.dart] network changed during scan; discarding results and rescanning');
+      if (_devicesNetworkKey == collectedKey) {
+        setState(() {
+          _devices = [];
+          _devicesNetworkKey = null;
+          _scenario = _scenario.copyWith(devices: _allDevices);
+        });
+      }
+      _rescan();
       return;
     }
     await _scanCache.saveScan(CachedScan(
