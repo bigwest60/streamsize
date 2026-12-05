@@ -134,29 +134,30 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     unawaited(_discoverDevices());
   }
 
-  /// Apply the persisted scan when it matches the current network, unless a
-  /// fresh discovery already finished first. User category corrections are
-  /// always restored — even when the cached device list is skipped — so a
-  /// fresh scan can't persist over them and lose them.
+  /// Restore persisted state: category corrections are network-independent
+  /// user preferences and are always loaded; the cached device list is shown
+  /// only when it matches the current network and no fresh scan has landed
+  /// first.
   Future<void> _loadCachedScan() async {
     final generation = _scanGeneration;
+    _categoryOverrides.addAll(await _scanCache.loadOverrides());
     final networkKey = await _scanCache.currentNetworkKey();
-    final cached = await _scanCache.load();
+    final cached = await _scanCache.loadScan();
     if (!mounted) return;
     _networkKey ??= networkKey;
-    if (cached == null || cached.networkKey != networkKey) return;
-
-    _categoryOverrides.addAll(cached.overrides);
 
     final superseded = generation != _scanGeneration;
-    if (_scanCompleted || superseded || cached.devices.isEmpty) {
+    if (_scanCompleted ||
+        superseded ||
+        cached == null ||
+        cached.networkKey != networkKey ||
+        cached.devices.isEmpty) {
       if (_scanCompleted && !superseded && _categoryOverrides.isNotEmpty) {
-        // Re-apply corrections to the fresh results and persist them.
+        // Re-apply corrections to the fresh results.
         setState(() {
           _devices = _devices.map(_applyOverride).toList();
           _scenario = _scenario.copyWith(devices: _allDevices);
         });
-        unawaited(_persistScan(_scanGeneration));
       }
       return;
     }
@@ -174,27 +175,17 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     return device.copyWith(category: override);
   }
 
-  /// Refresh the network identity before committing scan results. If the
-  /// network changed mid-session (e.g. user switched Wi-Fi and rescanned),
-  /// overrides from the old network must not leak onto the new one.
-  Future<void> _reconcileNetwork() async {
-    final key = await _scanCache.currentNetworkKey();
-    if (_networkKey != null && key != _networkKey) {
-      _categoryOverrides.clear();
-    }
-    _networkKey = key;
-  }
-
-  /// Reconcile the network identity, then persist. Runs unawaited so slow
-  /// interface enumeration never delays rendering scan results.
+  /// Refresh the network identity, then persist the raw scan. Runs unawaited
+  /// so slow interface enumeration never delays rendering scan results.
+  /// Category corrections are stored separately (network-independent) and
+  /// are never touched here, so a fast scan can't erase them.
   Future<void> _persistScan(int generation) async {
-    await _reconcileNetwork();
+    _networkKey = await _scanCache.currentNetworkKey();
     if (!mounted || generation != _scanGeneration) return;
-    await _scanCache.save(CachedScan(
+    await _scanCache.saveScan(CachedScan(
       networkKey: _networkKey!,
       savedAt: DateTime.now(),
       devices: _devices,
-      overrides: Map.of(_categoryOverrides),
     ));
   }
 
@@ -280,7 +271,9 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       }
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
-    unawaited(_persistScan(_scanGeneration));
+    // Corrections are network-independent preferences: persist them on
+    // their own channel so scan writes can never race them away.
+    unawaited(_scanCache.saveOverrides(Map.of(_categoryOverrides)));
   }
 
   Future<void> _addDeviceManually() async {

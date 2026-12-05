@@ -6,25 +6,26 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:streamsize_core/streamsize_core.dart';
 
-/// A previously persisted scan result, keyed by network so stale device
-/// lists are not shown when the user moves to a different network.
+/// A persisted scan result, keyed by network so stale device lists are not
+/// shown when the user moves to a different network.
+///
+/// User category corrections live in a separate file (see
+/// [ScanCacheService.saveOverrides]): they are network-independent
+/// preferences and must never be discarded because a device list expired or
+/// a network key changed.
 class CachedScan {
   const CachedScan({
     required this.networkKey,
     required this.savedAt,
     required this.devices,
-    required this.overrides,
   });
 
   final String networkKey;
   final DateTime savedAt;
   final List<DetectedDevice> devices;
 
-  /// User category corrections keyed by device display name.
-  final Map<String, DeviceCategory> overrides;
-
   Map<String, dynamic> toJson() => {
-        'version': 1,
+        'version': 2,
         'networkKey': networkKey,
         'savedAt': savedAt.toIso8601String(),
         'devices': devices
@@ -35,7 +36,6 @@ class CachedScan {
                   'connection': d.connection.name,
                 })
             .toList(),
-        'overrides': overrides.map((k, v) => MapEntry(k, v.name)),
       };
 
   static CachedScan? fromJson(Map<String, dynamic> json) {
@@ -51,19 +51,11 @@ class CachedScan {
         );
       }).toList();
 
-      final overridesJson =
-          json['overrides'] as Map<String, dynamic>? ?? const {};
-      final overrides = <String, DeviceCategory>{};
-      overridesJson.forEach((key, value) {
-        overrides[key] = DeviceCategory.values.byName(value as String);
-      });
-
       return CachedScan(
         networkKey: json['networkKey'] as String? ?? '',
         savedAt: DateTime.tryParse(json['savedAt'] as String? ?? '') ??
             DateTime.fromMillisecondsSinceEpoch(0),
         devices: devices,
-        overrides: overrides,
       );
     } catch (_) {
       return null;
@@ -71,10 +63,10 @@ class CachedScan {
   }
 }
 
-/// Persists the last scan result + user category corrections to a local JSON
-/// file so return visits can show results immediately while a background
-/// refresh runs. All failures are non-fatal: the app simply behaves as if
-/// no cache exists.
+/// Persists the last scan result and, separately, the user's category
+/// corrections so return visits can show results immediately while a
+/// background refresh runs. All failures are non-fatal: the app simply
+/// behaves as if no cache exists.
 class ScanCacheService {
   ScanCacheService({Future<Directory> Function()? supportDirProvider})
       : _supportDirProvider =
@@ -86,21 +78,32 @@ class ScanCacheService {
 
   final Future<Directory> Function() _supportDirProvider;
 
-  /// Serializes cache writes so overlapping saves can't interleave or let an
+  /// Serializes scan writes so overlapping saves can't interleave or let an
   /// older snapshot land last.
-  Future<void> _writeChain = Future<void>.value();
+  Future<void> _scanWriteChain = Future<void>.value();
 
-  Future<File> _cacheFile() async {
+  /// Serializes override writes the same way.
+  Future<void> _overrideWriteChain = Future<void>.value();
+
+  Future<File> _scanFile() async {
     final dir = await _supportDirProvider();
     return File(p.join(dir.path, 'scan_cache.json'));
   }
 
-  /// Identifies the current network as the sorted set of non-loopback IPv4
-  /// addresses (e.g. "192.168.1.20/10.0.0.5"), or "unknown" when no
-  /// interface is available. Using every address avoids misattributing a
-  /// cached scan when a VPN or virtual adapter happens to enumerate first.
-  /// Limitation: two Wi-Fi networks sharing the same subnet still share a
-  /// key; a platform SSID channel would be needed to distinguish them.
+  Future<File> _overridesFile() async {
+    final dir = await _supportDirProvider();
+    return File(p.join(dir.path, 'scan_overrides.json'));
+  }
+
+  /// Identifies the current network as the sorted set of /24 subnets in use
+  /// (e.g. "192.168.1.0/24,10.0.0.0/24"), or "unknown" when no interface is
+  /// available. Subnet granularity is stable across DHCP host-address changes
+  /// and avoids misattributing a cached scan when a VPN or virtual adapter
+  /// enumerates first.
+  ///
+  /// Limitation: two networks sharing the same subnet (common on consumer
+  /// routers) still share a key; a platform SSID channel would be needed to
+  /// distinguish them.
   Future<String> currentNetworkKey() async {
     try {
       final interfaces = await NetworkInterface.list(
@@ -108,15 +111,18 @@ class ScanCacheService {
         includeLinkLocal: false,
         type: InternetAddressType.IPv4,
       );
-      final addresses = <String>{};
+      final subnets = <String>{};
       for (final interface in interfaces) {
         for (final address in interface.addresses) {
-          addresses.add(address.address);
+          final parts = address.address.split('.');
+          if (parts.length == 4) {
+            subnets.add('${parts.take(3).join('.')}.0/24');
+          }
         }
       }
-      if (addresses.isNotEmpty) {
-        final sorted = addresses.toList()..sort();
-        return sorted.join('/');
+      if (subnets.isNotEmpty) {
+        final sorted = subnets.toList()..sort();
+        return sorted.join(',');
       }
     } catch (_) {
       // Fall through to "unknown".
@@ -124,48 +130,79 @@ class ScanCacheService {
     return 'unknown';
   }
 
-  Future<CachedScan?> load() async {
+  /// Loads the persisted scan. Expired scans keep their identity but drop
+  /// the device list (too stale to display).
+  Future<CachedScan?> loadScan() async {
     try {
-      final file = await _cacheFile();
+      final file = await _scanFile();
       if (!await file.exists()) return null;
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map<String, dynamic>) return null;
       final scan = CachedScan.fromJson(decoded);
       if (scan == null) return null;
       if (DateTime.now().difference(scan.savedAt) > cacheMaxAge) {
-        // Device lists go stale, but user category corrections are durable
-        // preferences: expire only the devices, keep the overrides.
         return CachedScan(
           networkKey: scan.networkKey,
           savedAt: scan.savedAt,
           devices: const [],
-          overrides: scan.overrides,
         );
       }
       return scan;
     } catch (e) {
-      debugPrint('ScanCacheService: load failed: $e');
+      debugPrint('ScanCacheService: loadScan failed: $e');
       return null;
     }
   }
 
   /// Queues [scan] for write; writes are serialized and committed atomically
   /// (temp file + rename) so the newest snapshot always wins intact.
-  Future<void> save(CachedScan scan) {
-    _writeChain = _writeChain
+  Future<void> saveScan(CachedScan scan) {
+    _scanWriteChain = _scanWriteChain
         .catchError((_) {})
-        .then((_) => _writeScan(scan));
-    return _writeChain;
+        .then((_) async => _writeAtomically(await _scanFile(), scan.toJson()));
+    return _scanWriteChain;
   }
 
-  Future<void> _writeScan(CachedScan scan) async {
+  /// Loads user category corrections. Never expires and is not keyed by
+  /// network: these are durable preferences about device names.
+  Future<Map<String, DeviceCategory>> loadOverrides() async {
     try {
-      final file = await _cacheFile();
+      final file = await _overridesFile();
+      if (!await file.exists()) return {};
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map<String, dynamic>) return {};
+      final result = <String, DeviceCategory>{};
+      decoded.forEach((key, value) {
+        try {
+          result[key] = DeviceCategory.values.byName(value as String);
+        } catch (_) {
+          // Skip unrecognized entries.
+        }
+      });
+      return result;
+    } catch (e) {
+      debugPrint('ScanCacheService: loadOverrides failed: $e');
+      return {};
+    }
+  }
+
+  /// Queues [overrides] for write, serialized and atomic like [saveScan].
+  Future<void> saveOverrides(Map<String, DeviceCategory> overrides) {
+    _overrideWriteChain = _overrideWriteChain
+        .catchError((_) {})
+        .then((_) async => _writeAtomically(
+            await _overridesFile(),
+            overrides.map((k, v) => MapEntry(k, v.name))));
+    return _overrideWriteChain;
+  }
+
+  Future<void> _writeAtomically(File file, Object json) async {
+    try {
       final temp = File('${file.path}.tmp');
-      await temp.writeAsString(jsonEncode(scan.toJson()), flush: true);
+      await temp.writeAsString(jsonEncode(json), flush: true);
       await temp.rename(file.path);
     } catch (e) {
-      debugPrint('ScanCacheService: save failed: $e');
+      debugPrint('ScanCacheService: write failed (${file.path}): $e');
     }
   }
 }

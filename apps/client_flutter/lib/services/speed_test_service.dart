@@ -38,17 +38,20 @@ class SpeedTestService {
     if (_primaryEndpointOk == true) return true;
     try {
       final request = http.Request('HEAD', Uri.parse(_kSmokeUrl));
-      final response = await client
-          .send(request)
-          .timeout(const Duration(seconds: 5));
-      await response.stream.drain<void>();
-      if (response.statusCode == 200) {
+      // Bound the entire probe — headers and body stream — so a server that
+      // sends headers but never completes can't hang the speed test.
+      final statusCode = await (() async {
+        final response = await client.send(request);
+        await response.stream.drain<void>();
+        return response.statusCode;
+      }()).timeout(const Duration(seconds: 5));
+      if (statusCode == 200) {
         _primaryEndpointOk = true;
         _lastSmokeFailed = false;
         return true;
       }
       debugPrint(
-          'SpeedTestService: endpoint smoke-test failed: ${response.statusCode}');
+          'SpeedTestService: endpoint smoke-test failed: $statusCode');
     } catch (e) {
       debugPrint('SpeedTestService: endpoint smoke-test failed: $e');
     }
