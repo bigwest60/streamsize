@@ -206,6 +206,13 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _scenario = _scenario.copyWith(devices: _allDevices);
       _cachedResultsShown = true;
     });
+    // Announce the cached results: the fresh scan's completion announcement
+    // is suppressed once cached results are shown, so screen-reader users
+    // would otherwise get no scan feedback on return visits.
+    _announceScan(
+      'Showing your last scan. ${cached.devices.length} '
+      'device${cached.devices.length == 1 ? '' : 's'} found.',
+    );
   }
 
   DetectedDevice _applyOverride(DetectedDevice device) {
@@ -312,6 +319,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       });
       return;
     }
+    final previousNames = _devices.map((d) => d.displayName).toSet();
     setState(() {
       _devices = result.devices.map(_applyOverride).toList();
       _platformSupportsScan = result.platformSupportsScan;
@@ -327,19 +335,35 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
     unawaited(_persistScan(generation, collectedOnNetwork));
-    if (_cachedResultsShown) return; // Cached results were already announced.
+    if (_cachedResultsShown) {
+      // Cached results were announced when displayed. Announce the fresh
+      // result only when it actually changes the device list, so the
+      // background refresh is not silently skipped for screen-reader users.
+      final freshNames = result.devices.map((d) => d.displayName).toSet();
+      final changed = previousNames.length != freshNames.length ||
+          !previousNames.containsAll(freshNames);
+      if (changed) {
+        _announceScan(_deviceCountMessage(result.devices.length));
+      }
+      return;
+    }
+    _announceScan(_deviceCountMessage(result.devices.length));
+  }
+
+  /// Announces a scan result to screen readers after the current frame.
+  /// No-op when semantics are disabled (e.g. in most widget tests).
+  void _announceScan(String message) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (!WidgetsBinding.instance.semanticsEnabled) return;
       // ignore: deprecated_member_use
-      SemanticsService.announce(
-        result.devices.isEmpty
-            ? 'Network scan complete. No devices found. You can add devices manually.'
-            : 'Network scan complete. ${result.devices.length} device${result.devices.length == 1 ? '' : 's'} found.',
-        Directionality.of(context),
-      );
+      SemanticsService.announce(message, Directionality.of(context));
     });
   }
+
+  static String _deviceCountMessage(int count) => count == 0
+      ? 'Network scan complete. No devices found. You can add devices manually.'
+      : 'Network scan complete. $count device${count == 1 ? '' : 's'} found.';
 
   void _handleNext() {
     if (_stepIndex < 3) {
@@ -381,6 +405,9 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _isScanning = true;
       _scanCompleted = false;
       _scanFailed = false;
+      // A user-initiated rescan always announces its completion, even when
+      // cached results were displayed at startup.
+      _cachedResultsShown = false;
       _scanGeneration++;
     });
     _discoverDevices();
