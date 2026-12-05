@@ -159,6 +159,53 @@ void main() {
       expect(savings.estimatedMonthlySavings, 0);
     });
 
+    test('does not flag an upgrade for a same-tier non-round speed', () {
+      // 940 Mbps sits on the 1000 Mbps tier: it must not be called
+      // undersized against a 1000 Mbps recommendation.
+      final heavy = scenario(
+        streams4k: 8,
+        streamsHd: 8,
+        videoCalls: 4,
+        remoteWorkers: 3,
+        gamers: 2,
+        habit: LargeDownloadHabit.daily,
+        homeProfile: HomeProfile.large,
+      );
+      final rec = engine.buildRecommendation(heavy);
+      expect(rec.downloadMbps, 1000);
+
+      final savings = engine.estimateSavings(
+        heavy,
+        const CurrentPlan(downloadMbps: 940, monthlyPrice: 70),
+      );
+      expect(savings.needsUpgrade, isFalse);
+      expect(savings.isOverpaying, isFalse);
+      expect(savings.estimatedMonthlySavings, 0);
+    });
+
+    test('flags matched-tier plans whose upload demand exceeds tier capacity', () {
+      // Default scenario needs ~64 Mbps upload but the 300 Mbps tier only
+      // pairs with 50: a matched 300 Mbps plan cannot be declared fully
+      // right-sized without an upload caveat.
+      final savings = engine.estimateSavings(
+        scenario(),
+        const CurrentPlan(downloadMbps: 300, monthlyPrice: 60),
+      );
+      expect(savings.isOverpaying, isFalse);
+      expect(savings.needsUpgrade, isFalse);
+      expect(savings.matchedTierUploadUnverified, isTrue);
+    });
+
+    test('matched-tier plans with comfortable upload are fully right-sized', () {
+      final savings = engine.estimateSavings(
+        lowUploadScenario(),
+        const CurrentPlan(downloadMbps: 300, monthlyPrice: 60),
+      );
+      expect(savings.isOverpaying, isFalse);
+      expect(savings.needsUpgrade, isFalse);
+      expect(savings.matchedTierUploadUnverified, isFalse);
+    });
+
     test('savings are capped at the current monthly price', () {
       // Heavy household recommends gigabit; current plan is 2000 Mbps but
       // priced implausibly low: savings can never exceed the price paid.

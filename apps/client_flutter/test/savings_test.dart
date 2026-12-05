@@ -99,9 +99,25 @@ void main() {
           currentDownloadMbps: 100,
           currentMonthlyPrice: 50,
           estimatedMonthlySavings: 0,
+          needsUpgrade: true,
         ),
       );
       expect(find.text('Your current plan may be undersized'), findsOneWidget);
+    });
+
+    testWidgets('shows upload caveat for a matched tier with unverified upload', (tester) async {
+      await _pumpResults(
+        tester,
+        savings: const SavingsEstimate(
+          recommendedDownloadMbps: 300,
+          currentDownloadMbps: 300,
+          currentMonthlyPrice: 60,
+          estimatedMonthlySavings: 0,
+          matchedTierUploadUnverified: true,
+        ),
+      );
+      expect(find.textContaining('check your upload'), findsOneWidget);
+      expect(find.text('Your plan looks right-sized'), findsNothing);
     });
 
     testWidgets('shows upload caveat instead of right-sized when downgrade is blocked', (tester) async {

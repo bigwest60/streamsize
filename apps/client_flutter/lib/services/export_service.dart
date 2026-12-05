@@ -27,6 +27,10 @@ String? savingsSummaryLine(SavingsEstimate? savings) {
     return 'Your current ${savings.currentDownloadMbps} Mbps plan may be undersized: '
         'about ${savings.recommendedDownloadMbps} Mbps fits your household.';
   }
+  if (savings.matchedTierUploadUnverified) {
+    return 'Your current ${savings.currentDownloadMbps} Mbps plan matches the recommended download tier, '
+        'but confirm its upload speed covers your household\'s upload needs (cameras, calls, backups).';
+  }
   return 'Your current ${savings.currentDownloadMbps} Mbps plan looks right-sized for your household.';
 }
 

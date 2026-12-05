@@ -214,6 +214,8 @@ class SavingsEstimate {
     required this.currentMonthlyPrice,
     required this.estimatedMonthlySavings,
     this.downgradeBlockedByUpload = false,
+    this.needsUpgrade = false,
+    this.matchedTierUploadUnverified = false,
   });
 
   final int recommendedDownloadMbps;
@@ -231,12 +233,20 @@ class SavingsEstimate {
   /// upload speed before switching.
   final bool downgradeBlockedByUpload;
 
+  /// True when the recommended tier sits *above* the current plan's tier on
+  /// the ladder. Computed by tier index, not raw speed, so a 940 Mbps plan
+  /// is not flagged as undersized against the 1000 Mbps tier.
+  final bool needsUpgrade;
+
+  /// True when the current plan matches the recommended download tier but
+  /// the household's upload demand exceeds that tier's *assumed* upload
+  /// capacity. The user's upload speed is not collected, so the plan cannot
+  /// be declared fully right-sized without an upload caveat.
+  final bool matchedTierUploadUnverified;
+
   double get estimatedAnnualSavings => estimatedMonthlySavings * 12;
 
   /// True when the recommended tier is slower (and cheaper) than the
   /// current plan.
   bool get isOverpaying => estimatedMonthlySavings > 0;
-
-  /// True when the recommended tier is faster than the current plan.
-  bool get needsUpgrade => recommendedDownloadMbps > currentDownloadMbps;
 }

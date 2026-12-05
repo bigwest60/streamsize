@@ -308,6 +308,12 @@ class _SavingsBanner extends StatelessWidget {
           'Your current plan may be undersized',
           'Your household peaks above your current ${s.currentDownloadMbps} Mbps plan. About ${s.recommendedDownloadMbps} Mbps would keep busy moments smooth.',
         ),
+      var s when s.matchedTierUploadUnverified => (
+          Icons.upload_rounded,
+          const Color(0xFFE09A3E),
+          'Your download plan looks right-sized — check your upload',
+          'Your current ${s.currentDownloadMbps} Mbps plan matches the tier we recommend for your household. One caveat: your home\'s upload needs (cameras, calls, backups) may exceed what typical plans in this tier offer — confirm your plan\'s upload speed covers them.',
+        ),
       _ => (
           Icons.verified_rounded,
           const Color(0xFF3FA56A),

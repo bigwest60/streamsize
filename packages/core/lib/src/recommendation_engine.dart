@@ -108,6 +108,16 @@ class RecommendationEngine {
     // user knows to verify a cheaper plan's upload before switching.
     final uploadBlocksDownsize =
         stepsDown > 0 && recommendedUploadCapacity < requiredUpload;
+    // Tier-index comparison, not raw speed: a 940 Mbps plan sits on the
+    // 1000 Mbps tier and must not be flagged as undersized against it.
+    final needsUpgrade = recommendedTier > currentTier;
+    // Matched download tiers still cannot be declared fully right-sized:
+    // the user's upload speed is not collected, so if the household's
+    // upload demand exceeds the tier's assumed capacity, say so.
+    final matchedTierUploadUnverified =
+        stepsDown == 0 &&
+        !needsUpgrade &&
+        requiredUpload > _uploadCapacityForDownloadTier(currentTier);
     var monthlySavings = 0.0;
     if (stepsDown > 0 && !uploadBlocksDownsize) {
       monthlySavings = stepsDown * assumptions.typicalMonthlyPriceDeltaPerTierStep;
@@ -121,6 +131,8 @@ class RecommendationEngine {
       currentMonthlyPrice: currentPlan.monthlyPrice,
       estimatedMonthlySavings: monthlySavings,
       downgradeBlockedByUpload: uploadBlocksDownsize,
+      needsUpgrade: needsUpgrade,
+      matchedTierUploadUnverified: matchedTierUploadUnverified,
     );
   }
 
