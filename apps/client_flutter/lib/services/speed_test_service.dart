@@ -8,6 +8,13 @@ const _kPrimaryDownload =
 const _kFallbackDownload = 'https://proof.ovh.net/files/10Mb.dat';
 const _kPrimaryUpload = 'https://speed.cloudflare.com/__up';
 
+/// Internal time budget the download isolate gives itself. It cancels its own
+/// streams when this elapses so the isolate always finishes promptly — the
+/// outer timeout in measureDownload() is a slightly larger safety net. This
+/// keeps a timed-out download from still running (and contending for
+/// bandwidth) when the upload measurement starts.
+const _kDownloadBudget = Duration(seconds: 28);
+
 /// Lightweight HEAD probe used to verify the Cloudflare endpoint contract
 /// still holds before spending 30s of measurement traffic on it.
 const _kSmokeUrl = 'https://speed.cloudflare.com/__down?measId=0&bytes=0';
@@ -107,8 +114,14 @@ class SpeedTestService {
           usePrimary: primaryOk);
     }
     final primaryOk = await _smokeTestEphemeral();
+    // The isolate bounds itself with an internal deadline slightly under the
+    // outer safety-net timeout, so it cancels its own streams and finishes
+    // before measureUpload() starts: a timed-out download must not still be
+    // consuming bandwidth when the upload is measured, which would depress
+    // the upload result and wrongly suppress savings or trigger a warning.
     return compute(_downloadIsolate, primaryOk)
-        .timeout(const Duration(seconds: 30), onTimeout: () => null)
+        .timeout(_kDownloadBudget + const Duration(seconds: 4),
+            onTimeout: () => null)
         .catchError((_) => null as double?);
   }
 
@@ -134,7 +147,8 @@ Future<double?> _downloadIsolate(bool usePrimary) async {
   try {
     return await _downloadWithClient(
         client, _kPrimaryDownload, _kFallbackDownload,
-        usePrimary: usePrimary);
+        usePrimary: usePrimary,
+        deadline: DateTime.now().add(_kDownloadBudget));
   } finally {
     client.close();
   }
@@ -160,7 +174,7 @@ Future<double?> _uploadIsolate(bool usePrimary) async {
 /// request succeeds.
 Future<double?> _downloadWithClient(
     http.Client client, String primary, String fallback,
-    {bool usePrimary = true}) async {
+    {bool usePrimary = true, DateTime? deadline}) async {
   // Collects each successful stream's measured bytes and timing so the
   // aggregate throughput can be computed over the common window they spanned
   // (see [aggregateDownloadMbps]). Shared across the concurrent streams;
@@ -170,10 +184,19 @@ Future<double?> _downloadWithClient(
   Future<double?> singleRequest(String url,
       {bool Function()? cancelRequested,
       void Function(StreamSubscription<List<int>> sub)?
-          onSubscription}) async {
+          onSubscription,
+      DateTime? deadline}) async {
+    if (deadline != null && !deadline.isAfter(DateTime.now())) return null;
     try {
       final request = http.Request('GET', Uri.parse(url));
-      final response = await client.send(request);
+      // Bound the wait for response headers by the overall deadline so a
+      // server that never responds can't keep this isolate alive past the
+      // point the caller has given up on the whole measurement.
+      final response = deadline != null
+          ? await client
+              .send(request)
+              .timeout(deadline.difference(DateTime.now()))
+          : await client.send(request);
       if (cancelRequested != null && cancelRequested()) {
         // Timed out before the body was consumed: cancel the response
         // stream so it can't keep consuming bandwidth while the fallback
@@ -190,6 +213,7 @@ Future<double?> _downloadWithClient(
       DateTime? startTime;
 
       final completer = Completer<double?>();
+      Timer? deadlineTimer;
       late final StreamSubscription<List<int>> sub;
       sub = response.stream.listen(
         (chunk) {
@@ -205,6 +229,7 @@ Future<double?> _downloadWithClient(
           }
         },
         onDone: () {
+          deadlineTimer?.cancel();
           if (completer.isCompleted) return;
           final start = startTime;
           if (start == null || measuredBytes == 0) {
@@ -225,10 +250,31 @@ Future<double?> _downloadWithClient(
           completer.complete((measuredBytes * 8) / (elapsedMs / 1000) / 1e6);
         },
         onError: (Object _) {
+          deadlineTimer?.cancel();
           if (!completer.isCompleted) completer.complete(null);
         },
         cancelOnError: true,
       );
+      if (deadline != null) {
+        final remaining = deadline.difference(DateTime.now());
+        if (remaining <= Duration.zero) {
+          await sub.cancel();
+          return null;
+        }
+        // Tear this stream down if it is still running when the overall
+        // deadline passes, so the isolate can finish instead of lingering
+        // and contending with the upload measurement that follows it.
+        deadlineTimer = Timer(remaining, () async {
+          // Unblock the measurement first so the isolate can finish even if
+          // the stream teardown errors, then tear the stream down.
+          if (!completer.isCompleted) completer.complete(null);
+          try {
+            await sub.cancel();
+          } catch (_) {
+            // Teardown errors are not actionable here.
+          }
+        });
+      }
       onSubscription?.call(sub);
       return await completer.future;
     } catch (_) {
@@ -244,9 +290,9 @@ Future<double?> _downloadWithClient(
   if (usePrimary) {
     results.addAll(await Future.wait(
       [
-        singleRequest(primary),
-        singleRequest(primary),
-        singleRequest(primary),
+        singleRequest(primary, deadline: deadline),
+        singleRequest(primary, deadline: deadline),
+        singleRequest(primary, deadline: deadline),
       ],
       eagerError: false,
     ));
@@ -288,7 +334,7 @@ Future<double?> _downloadWithClient(
 
   if (valid.length < 2) {
     // Primary failed or insufficient; try fallback once.
-    final fb = await singleRequest(fallback);
+    final fb = await singleRequest(fallback, deadline: deadline);
     if (fb != null) valid.add(fb);
   }
 
