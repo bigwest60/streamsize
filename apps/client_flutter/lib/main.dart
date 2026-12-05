@@ -93,6 +93,11 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   /// so a superseded scan's late network lookup can't corrupt it.
   int? _renderedGeneration;
   bool _scanCompleted = false;
+
+  /// True when the most recent scan failed (timeout or runtime error) and
+  /// no verifiable results are displayed: the UI must not present this as
+  /// an authoritative "no devices found" result.
+  bool _scanFailed = false;
   bool _cachedResultsShown = false;
 
   /// Monotonic scan counter: completions from superseded scans (e.g. an
@@ -197,6 +202,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _devicesNetworkKey = networkKeyNow;
       _renderedGeneration = generation;
       _isScanning = false;
+      _scanFailed = false;
       _scenario = _scenario.copyWith(devices: _allDevices);
       _cachedResultsShown = true;
     });
@@ -300,6 +306,9 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
           _scenario = _scenario.copyWith(devices: _allDevices);
         }
         _isScanning = false;
+        // A failed scan with no verifiable results must be reported as a
+        // failure, not as an empty scan.
+        _scanFailed = stale || _devices.isEmpty;
       });
       return;
     }
@@ -308,6 +317,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _platformSupportsScan = result.platformSupportsScan;
       _isScanning = false;
       _scanCompleted = true;
+      _scanFailed = false;
       _renderedGeneration = generation;
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
@@ -349,6 +359,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _isSpeedTesting = false;
       _isScanning = true;
       _scanCompleted = false;
+      _scanFailed = false;
       _cachedResultsShown = false;
       _scanGeneration++;
       _scenario = _defaultScenario();
@@ -364,6 +375,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     setState(() {
       _isScanning = true;
       _scanCompleted = false;
+      _scanFailed = false;
       _scanGeneration++;
     });
     _discoverDevices();
@@ -480,6 +492,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _DevicesStep(
         devices: _allDevices,
         isScanning: _isScanning,
+        scanFailed: _scanFailed,
         platformSupportsScan: _platformSupportsScan,
         onCategoryChanged: _onCategoryChanged,
         onAddDeviceManually: _addDeviceManually,
@@ -977,6 +990,7 @@ class _DevicesStep extends StatelessWidget {
   const _DevicesStep({
     required this.devices,
     required this.isScanning,
+    required this.scanFailed,
     required this.platformSupportsScan,
     required this.onCategoryChanged,
     required this.onAddDeviceManually,
@@ -985,6 +999,7 @@ class _DevicesStep extends StatelessWidget {
 
   final List<DetectedDevice> devices;
   final bool isScanning;
+  final bool scanFailed;
   final bool platformSupportsScan;
   final void Function(DetectedDevice device, DeviceCategory category) onCategoryChanged;
   final VoidCallback onAddDeviceManually;
@@ -1006,7 +1021,40 @@ class _DevicesStep extends StatelessWidget {
           style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
         ),
         const SizedBox(height: 24),
-        if (devices.isEmpty && !isScanning) ...[
+        if (devices.isEmpty && !isScanning && scanFailed) ...[
+          Semantics(
+            label:
+                'The network scan could not be completed. Check your connection and try again, or add your devices manually below.',
+            container: true,
+            child: ExcludeSemantics(
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF7F0),
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: const Color(0xFFF0E3D8)),
+                ),
+                child: Column(
+                  children: [
+                    const Icon(Icons.wifi_off_rounded,
+                        size: 40, color: Color(0xFFE07A5F)),
+                    const SizedBox(height: 12),
+                    Text('Scan could not be completed',
+                        style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 8),
+                    Text(
+                      'The network scan timed out or failed, so we cannot confirm what is on your network. Tap "Rescan network" to try again, or add your devices manually below — the recommendation will still be accurate.',
+                      style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ] else if (devices.isEmpty && !isScanning) ...[
           Semantics(
             label: platformSupportsScan
                 ? 'No devices detected. The scan finished but found nothing. Add your devices manually below.'
