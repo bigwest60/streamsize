@@ -3,7 +3,9 @@ publish_to: none
 version: 0.1.0+1
 
 environment:
-  sdk: ^3.3.0
+  # material_ui requires Dart ^3.13.0 and Flutter >=3.47.0 (Flutter 3.50 stable
+  # deprecates package:flutter/material.dart in favor of package:material_ui).
+  sdk: ^3.13.0
 
 dependencies:
   flutter:
@@ -14,6 +16,7 @@ dependencies:
   path_provider: ^2.1.2
   share_plus: ^10.0.0
   http: ^1.0.0
+  material_ui: ^1.12.0
   streamsize_core:
     path: ../../packages/core
   streamsize_platform_discovery:

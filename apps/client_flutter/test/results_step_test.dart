@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:streamsize_client/widgets/results_step.dart';
 import 'package:streamsize_core/streamsize_core.dart';

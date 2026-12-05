@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:streamsize_core/streamsize_core.dart';
 
 /// Bottom sheet for manually adding a device to the household list.
