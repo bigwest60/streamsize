@@ -27,6 +27,10 @@ String? savingsSummaryLine(SavingsEstimate? savings) {
         'but cheaper tiers often pair with lower upload speeds than your home uses - '
         'verify the upload speed of any cheaper plan before switching.';
   }
+  if (savings.isAboveRecommendedTier && savings.currentMonthlyPrice == null) {
+    return 'Your ${savings.currentDownloadMbps} Mbps plan is above the ~${savings.recommendedDownloadMbps} Mbps '
+        'tier that fits your household - a smaller plan would likely cost less.';
+  }
   if (savings.needsUpgrade) {
     return 'Your current ${savings.currentDownloadMbps} Mbps plan may be undersized: '
         'about ${savings.recommendedDownloadMbps} Mbps fits your household.';

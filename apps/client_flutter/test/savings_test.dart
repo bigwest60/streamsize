@@ -149,6 +149,21 @@ void main() {
       expect(find.text('Your upload is below what your household needs'), findsOneWidget);
       expect(find.text('You may be overpaying'), findsNothing);
     });
+
+    testWidgets('shows a no-dollar higher-plan banner when the price was omitted', (tester) async {
+      await _pumpResults(
+        tester,
+        savings: const SavingsEstimate(
+          recommendedDownloadMbps: 300,
+          currentDownloadMbps: 1000,
+          currentMonthlyPrice: null,
+          estimatedMonthlySavings: 0,
+          isAboveRecommendedTier: true,
+        ),
+      );
+      expect(find.text('You may be on a larger plan than you need'), findsOneWidget);
+      expect(find.text('You may be overpaying'), findsNothing);
+    });
   });
 
   group('ResultsStep calibration note', () {
@@ -290,6 +305,19 @@ void main() {
       );
       final line = savingsSummaryLine(savings)!;
       expect(line, contains('below what your household needs'));
+      expect(line, isNot(contains('Estimated savings')));
+    });
+
+    test('savingsSummaryLine flags a higher plan without a price', () {
+      const savings = SavingsEstimate(
+        recommendedDownloadMbps: 300,
+        currentDownloadMbps: 1000,
+        currentMonthlyPrice: null,
+        estimatedMonthlySavings: 0,
+        isAboveRecommendedTier: true,
+      );
+      final line = savingsSummaryLine(savings)!;
+      expect(line, contains('above the ~300 Mbps tier'));
       expect(line, isNot(contains('Estimated savings')));
     });
 

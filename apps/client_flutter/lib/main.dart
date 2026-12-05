@@ -514,12 +514,15 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   }
 
   /// The user-reported current plan, or null when the optional question was
-  /// skipped or the price is missing/invalid.
+  /// skipped (no speed selected). The price is optional: a speed-only answer
+  /// still produces a tier-sizing comparison; only the monetary savings
+  /// estimate is suppressed when the price is missing or invalid.
   CurrentPlan? get _currentPlan {
     final tier = _currentTierMbps;
+    if (tier == null) return null;
     final price = _currentMonthlyPrice;
-    if (tier == null || price == null || price <= 0) return null;
-    return CurrentPlan(downloadMbps: tier, monthlyPrice: price);
+    final normalizedPrice = (price != null && price > 0) ? price : null;
+    return CurrentPlan(downloadMbps: tier, monthlyPrice: normalizedPrice);
   }
 
   Future<void> _shareText(PlanRecommendation recommendation) async {

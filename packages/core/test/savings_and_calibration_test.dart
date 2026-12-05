@@ -315,6 +315,29 @@ void main() {
       expect(savings.isOverpaying, isTrue);
     });
 
+    test('compares tiers without a price, suppressing only the dollar estimate', () {
+      // A speed-only answer (no monthly price) still gets a comparison: the
+      // tier signal is set, the dollar estimate is suppressed.
+      final savings = engine.estimateSavings(
+        scenario(),
+        const CurrentPlan(downloadMbps: 1000),
+      );
+      expect(savings.currentMonthlyPrice, isNull);
+      expect(savings.isAboveRecommendedTier, isTrue);
+      expect(savings.estimatedMonthlySavings, 0);
+      expect(savings.isOverpaying, isFalse);
+    });
+
+    test('flags an undersized plan without needing a price', () {
+      final savings = engine.estimateSavings(
+        scenario(),
+        const CurrentPlan(downloadMbps: 50),
+      );
+      expect(savings.needsUpgrade, isTrue);
+      expect(savings.isAboveRecommendedTier, isFalse);
+      expect(savings.estimatedMonthlySavings, 0);
+    });
+
     test('detected cameras count as upload drivers even when undeclared', () {
       // A camera discovered on the network (or added manually) with the
       // declared camera counter left at zero still creates upload demand.

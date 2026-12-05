@@ -139,10 +139,16 @@ class RecommendationEngine {
     // problem — and let the UI surface an upload warning instead.
     final measuredUploadShortfall = stepsDown > 0 && measuredUploadInsufficient;
     var monthlySavings = 0.0;
-    if (stepsDown > 0 && !uploadBlocksDownsize && !measuredUploadShortfall) {
+    final price = currentPlan.monthlyPrice;
+    // The monetary estimate needs a price; the tier-sizing signals above do
+    // not, so a speed-only answer still gets a comparison (just no $ figure).
+    if (stepsDown > 0 &&
+        !uploadBlocksDownsize &&
+        !measuredUploadShortfall &&
+        price != null) {
       monthlySavings = stepsDown * assumptions.typicalMonthlyPriceDeltaPerTierStep;
-      if (monthlySavings > currentPlan.monthlyPrice) {
-        monthlySavings = currentPlan.monthlyPrice;
+      if (monthlySavings > price) {
+        monthlySavings = price;
       }
     }
     return SavingsEstimate(
@@ -154,6 +160,7 @@ class RecommendationEngine {
       needsUpgrade: needsUpgrade,
       matchedTierUploadUnverified: matchedTierUploadUnverified,
       measuredUploadShortfall: measuredUploadShortfall,
+      isAboveRecommendedTier: stepsDown > 0,
     );
   }
 
