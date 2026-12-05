@@ -476,12 +476,16 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     if (_isSpeedTesting) return;
     final runId = ++_speedTestRunId;
     setState(() => _isSpeedTesting = true);
-    final results = await Future.wait([
-      _speedTest.measureDownload(),
-      _speedTest.measureUpload(),
-    ]);
-    if (!mounted) return;
-    if (runId != _speedTestRunId) return;
+    // Measure the two directions sequentially: concurrent download and
+    // upload transfers compete for the same connection, which can understate
+    // the upload result. The upload figure is used as evidence of upload
+    // adequacy (and to withhold savings claims), so it must reflect the
+    // line's standalone capacity rather than a contention-depressed value.
+    final downloadMbps = await _speedTest.measureDownload();
+    if (!mounted || runId != _speedTestRunId) return;
+    final uploadMbps = await _speedTest.measureUpload();
+    if (!mounted || runId != _speedTestRunId) return;
+    final results = [downloadMbps, uploadMbps];
     final bothFailed = results[0] == null && results[1] == null;
     setState(() {
       _measuredDownloadMbps = results[0];

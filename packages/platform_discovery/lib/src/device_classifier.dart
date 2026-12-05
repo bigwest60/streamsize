@@ -7,7 +7,7 @@ import 'package:streamsize_core/streamsize_core.dart';
 /// and returns a [DetectedDevice] with the appropriate category, confidence,
 /// and default Wi-Fi connection type.
 DetectedDevice classifyDevice(String serviceName) {
-  final hostname = serviceName.split('.').first;
+  final hostname = _serviceInstanceName(serviceName);
   DeviceCategory category;
   ConfidenceScore confidence;
 
@@ -50,6 +50,24 @@ DetectedDevice classifyDevice(String serviceName) {
     confidence: confidence,
     connection: ConnectionType.wifi,
   );
+}
+
+/// Extracts the service instance name from a Bonjour service name of the
+/// form `<instance>._<service-type>._<tcp|udp>[.domain]`.
+///
+/// The instance name is everything before the first `._` that begins the
+/// service-type token. This preserves dots *within* the instance name, so
+/// `Office.Printer` and `Office.TV` stay distinct. The previous
+/// `split('.').first` heuristic truncated both to `Office`, which made two
+/// distinct devices collide on display name and get merged by
+/// [deduplicateDevices] — understating the device count. Falls back to the
+/// first dot-separated component when no `._` marker is present.
+String _serviceInstanceName(String serviceName) {
+  final marker = serviceName.indexOf('._');
+  if (marker > 0) {
+    return serviceName.substring(0, marker);
+  }
+  return serviceName.split('.').first;
 }
 
 /// Deduplicates devices that advertise more than one Bonjour service type.

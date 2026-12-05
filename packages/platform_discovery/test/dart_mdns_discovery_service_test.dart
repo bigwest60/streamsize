@@ -80,6 +80,14 @@ void main() {
       expect(d.category, DeviceCategory.unknown);
       expect(d.confidence, ConfidenceScore.low);
     });
+
+    test('preserves dots within the service instance name', () {
+      // The instance name is everything before the `._<type>` marker; dots
+      // inside it must survive so distinct devices do not collide.
+      final d = classifyDevice('Office.Printer._ipp._tcp.local');
+      expect(d.displayName, 'Office.Printer');
+      expect(d.category, DeviceCategory.printer);
+    });
   });
 
   group('DartMDNSDiscoveryService.serviceTypes', () {
@@ -165,6 +173,19 @@ void main() {
         classifyDevice('Kitchen._airplay._tcp.local'),
       ];
       expect(deduplicateDevices(devices).length, 2);
+    });
+
+    test('keeps distinct devices whose instance names share a dot prefix', () {
+      // Regression: `Office.Printer` and `Office.TV` used to truncate to the
+      // same display name ("Office") and merge into one device. The full
+      // instance name is now preserved, so they stay distinct.
+      final devices = [
+        classifyDevice('Office.Printer._ipp._tcp.local'),
+        classifyDevice('Office.TV._airplay._tcp.local'),
+      ];
+      final deduped = deduplicateDevices(devices);
+      expect(deduped.length, 2);
+      expect(deduped.map((d) => d.displayName).toSet(), {'Office.Printer', 'Office.TV'});
     });
   });
 
