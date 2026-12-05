@@ -27,6 +27,7 @@ class BandwidthAssumptions {
     this.largeDownloadDailyMbps = 75,
     this.headroomFactor = 1.3,
     this.typicalMonthlyPriceDeltaPerTierStep = 15.0,
+    this.advertisedSpeedEquivalenceTolerance = 0.10,
   });
 
   /// Download demand of one simultaneous 4K stream.
@@ -92,6 +93,16 @@ class BandwidthAssumptions {
   /// common) and the UI must present savings as an estimate.
   final double typicalMonthlyPriceDeltaPerTierStep;
 
+  /// Fractional tolerance (0-1) within which an advertised speed counts as
+  /// its tier's nominal speed.
+  ///
+  /// ISPs market near-tier speeds ("940 Mbps" is the gigabit tier), so a
+  /// current plan within 10% below a tier's nominal speed is treated as
+  /// that tier and not flagged as undersized. Speeds further below the
+  /// nominal (a real 50 Mbps plan on the 100 Mbps rung) are compared
+  /// literally, so genuinely slower plans are still flagged.
+  final double advertisedSpeedEquivalenceTolerance;
+
   /// Common residential download plan tiers, ascending (Mbps).
   static const List<int> downloadTiers = [100, 300, 500, 1000, 2000, 5000, 10000];
 
@@ -145,5 +156,6 @@ class BandwidthAssumptions {
         'Cloud backup: +20 Mbps upload headroom when always-on sync is on',
         '30% headroom on total demand absorbs bitrate spikes and background updates',
         'Savings estimate uses ~\$15/mo per ISP tier step — typical US pricing, your mileage varies',
+        'Advertised speeds within 10% of a tier count as that tier (940 Mbps is the gigabit tier)',
       ];
 }

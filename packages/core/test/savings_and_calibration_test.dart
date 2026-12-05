@@ -183,6 +183,40 @@ void main() {
       expect(savings.estimatedMonthlySavings, 0);
     });
 
+    test('flags a genuinely slower plan on the same tier rung', () {
+      // A real 50 Mbps plan is not the 100 Mbps tier: it must be flagged
+      // as undersized, not silently rounded up.
+      final minimal = scenario(
+        streams4k: 0,
+        streamsHd: 0,
+        videoCalls: 0,
+        remoteWorkers: 0,
+        gamers: 0,
+        cloudBackup: false,
+        cameras: 0,
+        habit: LargeDownloadHabit.rarely,
+        homeProfile: HomeProfile.small,
+      );
+      final rec = engine.buildRecommendation(minimal);
+      expect(rec.downloadMbps, 100);
+
+      final savings = engine.estimateSavings(
+        minimal,
+        const CurrentPlan(downloadMbps: 50, monthlyPrice: 40),
+      );
+      expect(savings.needsUpgrade, isTrue);
+      expect(savings.isOverpaying, isFalse);
+    });
+
+    test('flags a 200 Mbps plan against a 300 Mbps recommendation', () {
+      // 200 is well below the 300 tier nominal (270 with the 10% tolerance).
+      final savings = engine.estimateSavings(
+        lowUploadScenario(),
+        const CurrentPlan(downloadMbps: 200, monthlyPrice: 55),
+      );
+      expect(savings.needsUpgrade, isTrue);
+    });
+
     test('flags matched-tier plans whose upload demand exceeds tier capacity', () {
       // Default scenario needs ~64 Mbps upload but the 300 Mbps tier only
       // pairs with 50: a matched 300 Mbps plan cannot be declared fully

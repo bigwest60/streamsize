@@ -108,9 +108,15 @@ class RecommendationEngine {
     // user knows to verify a cheaper plan's upload before switching.
     final uploadBlocksDownsize =
         stepsDown > 0 && recommendedUploadCapacity < requiredUpload;
-    // Tier-index comparison, not raw speed: a 940 Mbps plan sits on the
-    // 1000 Mbps tier and must not be flagged as undersized against it.
-    final needsUpgrade = recommendedTier > currentTier;
+    // Tier-index comparison with a documented near-equivalence tolerance:
+    // a 940 Mbps plan (gigabit tier, within 10% of nominal) is not flagged
+    // as undersized against a 1000 Mbps recommendation, but a genuinely
+    // slower plan (50 Mbps on the 100 Mbps rung) still is.
+    final recommendedNominal = BandwidthAssumptions.downloadTiers[recommendedTier];
+    final currentIsNearEquivalent = currentPlan.downloadMbps >=
+        recommendedNominal * (1 - assumptions.advertisedSpeedEquivalenceTolerance);
+    final needsUpgrade = recommendedTier > currentTier ||
+        (recommendedTier == currentTier && !currentIsNearEquivalent);
     // Matched download tiers still cannot be declared fully right-sized:
     // the user's upload speed is not collected, so if the household's
     // upload demand exceeds the tier's assumed capacity, say so.
