@@ -26,6 +26,7 @@ class SpeedTestService {
   /// retried on the next measurement.
   bool? _primaryEndpointOk;
   bool _lastSmokeFailed = false;
+  Future<bool>? _smokeInFlight;
 
   /// True when the most recent smoke test confirmed the primary endpoint is
   /// down. Callers can use this to show a specific "endpoint unavailable"
@@ -33,9 +34,39 @@ class SpeedTestService {
   bool get primaryEndpointUnavailable => _lastSmokeFailed;
 
   /// HEAD request against the primary endpoint; caches success for the
-  /// session. Returns true when the endpoint answers 200.
-  Future<bool> _smokeTest(http.Client client) async {
-    if (_primaryEndpointOk == true) return true;
+  /// session. Concurrent callers share one in-flight probe, so download and
+  /// upload can't reach divergent conclusions and a stale failure can't
+  /// override a cached success.
+  Future<bool> _smokeTest(http.Client client) {
+    if (_primaryEndpointOk == true) return Future.value(true);
+    return _joinSmokeProbe(() => _runSmokeTest(client));
+  }
+
+  /// Runs the smoke test with a short-lived client (isolate path).
+  Future<bool> _smokeTestEphemeral() {
+    if (_primaryEndpointOk == true) return Future.value(true);
+    final client = http.Client();
+    if (_smokeInFlight != null) {
+      // Another probe is already running; don't leak our client.
+      client.close();
+      return _smokeInFlight!;
+    }
+    return _joinSmokeProbe(() async {
+      try {
+        return await _runSmokeTest(client);
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  Future<bool> _joinSmokeProbe(Future<bool> Function() start) {
+    final inFlight = _smokeInFlight ??=
+        start().whenComplete(() => _smokeInFlight = null);
+    return inFlight;
+  }
+
+  Future<bool> _runSmokeTest(http.Client client) async {
     try {
       final request = http.Request('HEAD', Uri.parse(_kSmokeUrl));
       // Bound the entire probe — headers and body stream — so a server that
@@ -57,17 +88,6 @@ class SpeedTestService {
     }
     _lastSmokeFailed = true;
     return false;
-  }
-
-  /// Runs the smoke test with a short-lived client (isolate path).
-  Future<bool> _smokeTestEphemeral() async {
-    if (_primaryEndpointOk == true) return true;
-    final client = http.Client();
-    try {
-      return await _smokeTest(client);
-    } finally {
-      client.close();
-    }
   }
 
   Future<double?> measureDownload() async {

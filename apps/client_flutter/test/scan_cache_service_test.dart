@@ -102,6 +102,15 @@ void main() {
         reason: 'user corrections are durable and must survive expiry');
   });
 
+  test('creates missing support directories before writing', () async {
+    final nested = Directory('${tempDir.path}/does/not/exist');
+    final svc = ScanCacheService(supportDirProvider: () async => nested);
+    await svc.saveScan(scan);
+    await svc.saveOverrides(const {'Living Room TV': DeviceCategory.console});
+    expect(await svc.loadScan(), isNotNull);
+    expect((await svc.loadOverrides())['Living Room TV'], DeviceCategory.console);
+  });
+
   test('concurrent scan saves serialize with the newest snapshot winning',
       () async {
     final older = CachedScan(

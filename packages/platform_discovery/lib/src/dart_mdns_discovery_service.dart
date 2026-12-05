@@ -96,8 +96,13 @@ class DartMDNSDiscoveryService implements DiscoveryService {
     } catch (_) {
       // Platform supports scan but the operation failed at runtime.
       // Return empty devices with platformSupportsScan=true so the UI
-      // shows "no devices found" rather than "scan not available".
-      return const DiscoveryResult(devices: [], platformSupportsScan: true);
+      // shows "no devices found" rather than "scan not available",
+      // but flag the failure so callers can keep cached results.
+      return const DiscoveryResult(
+        devices: [],
+        platformSupportsScan: true,
+        succeeded: false,
+      );
     } finally {
       client.stop();
     }

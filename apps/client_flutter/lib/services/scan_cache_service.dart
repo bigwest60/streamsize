@@ -87,11 +87,15 @@ class ScanCacheService {
 
   Future<File> _scanFile() async {
     final dir = await _supportDirProvider();
+    // getApplicationSupportDirectory may return a path that does not exist
+    // yet on fresh installs; create it so writes cannot fail silently.
+    if (!await dir.exists()) await dir.create(recursive: true);
     return File(p.join(dir.path, 'scan_cache.json'));
   }
 
   Future<File> _overridesFile() async {
     final dir = await _supportDirProvider();
+    if (!await dir.exists()) await dir.create(recursive: true);
     return File(p.join(dir.path, 'scan_overrides.json'));
   }
 

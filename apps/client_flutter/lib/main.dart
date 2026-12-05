@@ -205,9 +205,29 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   Future<void> _discoverDevices() async {
     final generation = _scanGeneration;
     debugPrint('[main.dart] _discoverDevices called');
-    final result = await _discovery.discoverVisibleDevices();
+    DiscoveryResult? scanned;
+    try {
+      scanned = await _discovery.discoverVisibleDevices();
+    } catch (e) {
+      // A discovery implementation threw: treat as a failed scan, not an
+      // authoritative empty result.
+      debugPrint('[main.dart] discovery failed: $e');
+    }
+    final result = scanned ??
+        const DiscoveryResult(
+          devices: [],
+          platformSupportsScan: true,
+          succeeded: false,
+        );
     debugPrint('[main.dart] discovered ${result.devices.length} devices, platformSupportsScan=${result.platformSupportsScan}');
     if (!mounted || generation != _scanGeneration) return; // Superseded.
+    if (!result.succeeded && _devices.isNotEmpty) {
+      // Transient discovery failure: keep whatever results we already have
+      // (cached or from a prior scan) instead of replacing them with an
+      // empty list and persisting the loss.
+      setState(() => _isScanning = false);
+      return;
+    }
     setState(() {
       _devices = result.devices.map(_applyOverride).toList();
       _platformSupportsScan = result.platformSupportsScan;

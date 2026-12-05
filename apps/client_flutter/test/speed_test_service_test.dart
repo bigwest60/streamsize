@@ -119,4 +119,28 @@ void main() {
       reason: 'primary measurement should run once the endpoint recovers',
     );
   });
+
+  test('concurrent measurements share a single endpoint probe', () async {
+    var headCount = 0;
+    final service = SpeedTestService(
+      client: MockClient((request) async {
+        if (request.method == 'HEAD') {
+          headCount++;
+          return http.Response('', 200);
+        }
+        return http.Response('0' * 1000, 200);
+      }),
+    );
+
+    // Two concurrent measurements enter the probe before either completes;
+    // they must share one in-flight probe rather than running divergent ones.
+    // (Downloads are used because MockClient cannot consume the upload body.)
+    await Future.wait([service.measureDownload(), service.measureDownload()]);
+
+    expect(
+      headCount,
+      1,
+      reason: 'concurrent callers must not run divergent probes',
+    );
+  });
 }
