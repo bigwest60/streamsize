@@ -156,10 +156,16 @@ class ScanCacheService {
 
   /// Queues [scan] for write; writes are serialized and committed atomically
   /// (temp file + rename) so the newest snapshot always wins intact.
+  /// Directory-resolution failures are caught too, keeping cache writes
+  /// non-fatal end to end.
   Future<void> saveScan(CachedScan scan) {
-    _scanWriteChain = _scanWriteChain
-        .catchError((_) {})
-        .then((_) async => _writeAtomically(await _scanFile(), scan.toJson()));
+    _scanWriteChain = _scanWriteChain.catchError((_) {}).then((_) async {
+      try {
+        await _writeAtomically(await _scanFile(), scan.toJson());
+      } catch (e) {
+        debugPrint('ScanCacheService: saveScan failed: $e');
+      }
+    });
     return _scanWriteChain;
   }
 
@@ -188,11 +194,17 @@ class ScanCacheService {
 
   /// Queues [overrides] for write, serialized and atomic like [saveScan].
   Future<void> saveOverrides(Map<String, DeviceCategory> overrides) {
-    _overrideWriteChain = _overrideWriteChain
-        .catchError((_) {})
-        .then((_) async => _writeAtomically(
-            await _overridesFile(),
-            overrides.map((k, v) => MapEntry(k, v.name))));
+    _overrideWriteChain = _overrideWriteChain.catchError((_) {}).then(
+      (_) async {
+        try {
+          await _writeAtomically(
+              await _overridesFile(),
+              overrides.map((k, v) => MapEntry(k, v.name)));
+        } catch (e) {
+          debugPrint('ScanCacheService: saveOverrides failed: $e');
+        }
+      },
+    );
     return _overrideWriteChain;
   }
 

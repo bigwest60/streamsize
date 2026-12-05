@@ -81,6 +81,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   /// User category corrections keyed by device display name, persisted so
   /// they survive restarts (see TODOS.md: scan results persistence).
   final Map<String, DeviceCategory> _categoryOverrides = {};
+  late final Future<void> _overridesLoaded;
   String? _networkKey;
   bool _scanCompleted = false;
   bool _cachedResultsShown = false;
@@ -130,8 +131,20 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     // same scan generation. The cache (when it matches the current network)
     // renders immediately; discovery then refreshes the list in the
     // background. Neither blocks the other.
+    _overridesLoaded = _loadOverrides();
     unawaited(_loadCachedScan());
     unawaited(_discoverDevices());
+  }
+
+  /// Loads persisted category corrections. Corrections the user made while
+  /// the read was in flight win (putIfAbsent), so a slow load can't clobber
+  /// a newer choice.
+  Future<void> _loadOverrides() async {
+    final loaded = await _scanCache.loadOverrides();
+    if (!mounted) return;
+    for (final entry in loaded.entries) {
+      _categoryOverrides.putIfAbsent(entry.key, () => entry.value);
+    }
   }
 
   /// Restore persisted state: category corrections are network-independent
@@ -140,7 +153,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   /// first.
   Future<void> _loadCachedScan() async {
     final generation = _scanGeneration;
-    _categoryOverrides.addAll(await _scanCache.loadOverrides());
+    await _overridesLoaded;
     final networkKey = await _scanCache.currentNetworkKey();
     final cached = await _scanCache.loadScan();
     if (!mounted) return;
@@ -272,8 +285,12 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
     // Corrections are network-independent preferences: persist them on
-    // their own channel so scan writes can never race them away.
-    unawaited(_scanCache.saveOverrides(Map.of(_categoryOverrides)));
+    // their own channel so scan writes can never race them away. Wait for
+    // the initial load first so the save includes every persisted entry.
+    unawaited(() async {
+      await _overridesLoaded;
+      await _scanCache.saveOverrides(Map.of(_categoryOverrides));
+    }());
   }
 
   Future<void> _addDeviceManually() async {
@@ -308,6 +325,18 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
             _speedTest.primaryEndpointUnavailable
                 ? 'Speed test endpoint unavailable. Please try again later.'
                 : 'Speed test unavailable. Please check your connection.',
+          ),
+        ),
+      );
+    } else if (results[1] == null &&
+        _speedTest.primaryEndpointUnavailable &&
+        mounted) {
+      // Download succeeded via the fallback, but upload was skipped because
+      // the primary endpoint is down: surface that partial failure too.
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Upload could not be measured: speed test endpoint unavailable.',
           ),
         ),
       );
