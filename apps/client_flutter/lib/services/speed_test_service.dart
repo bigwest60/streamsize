@@ -17,9 +17,15 @@ const _kSmokeUrl = 'https://speed.cloudflare.com/__down?measId=0&bytes=0';
 /// (timeout, VPN, captive portal, HTTP error).
 class SpeedTestService {
   /// Provide [client] in tests to avoid real network calls and skip isolates.
-  SpeedTestService({http.Client? client}) : _testClient = client;
+  SpeedTestService({
+    http.Client? client,
+    this.uploadRecoveryTimeout = const Duration(seconds: 15),
+  }) : _testClient = client;
 
   final http.Client? _testClient;
+
+  /// Bound for the single upload recovery attempt made after a failed probe.
+  final Duration uploadRecoveryTimeout;
 
   /// Session-cached smoke-test success for the Cloudflare primary endpoint.
   /// Only successes are cached; transient failures (offline, timeout) are
@@ -33,10 +39,12 @@ class SpeedTestService {
   /// message instead of a generic failure.
   bool get primaryEndpointUnavailable => _lastSmokeFailed;
 
-  /// HEAD request against the primary endpoint; caches success for the
-  /// session. Concurrent callers share one in-flight probe, so download and
-  /// upload can't reach divergent conclusions and a stale failure can't
-  /// override a cached success.
+  /// GET request against the primary endpoint; caches success for the
+  /// session. Uses GET (not HEAD) so the probe matches the endpoint's real
+  /// request contract — a proxy that rejects HEAD must not be treated as
+  /// proof the endpoint is down. Concurrent callers share one in-flight
+  /// probe, so download and upload can't reach divergent conclusions and a
+  /// stale failure can't override a cached success.
   Future<bool> _smokeTest(http.Client client) {
     if (_primaryEndpointOk == true) return Future.value(true);
     return _joinSmokeProbe(() => _runSmokeTest(client));
@@ -68,7 +76,7 @@ class SpeedTestService {
 
   Future<bool> _runSmokeTest(http.Client client) async {
     try {
-      final request = http.Request('HEAD', Uri.parse(_kSmokeUrl));
+      final request = http.Request('GET', Uri.parse(_kSmokeUrl));
       // Bound the entire probe — headers and body stream — so a server that
       // sends headers but never completes can't hang the speed test.
       final statusCode = await (() async {
@@ -108,7 +116,8 @@ class SpeedTestService {
     final client = _testClient;
     if (client != null) {
       final primaryOk = await _smokeTest(client);
-      return _uploadWithClient(client, _kPrimaryUpload, usePrimary: primaryOk);
+      return _uploadWithClient(client, _kPrimaryUpload,
+          usePrimary: primaryOk, recoveryTimeout: uploadRecoveryTimeout);
     }
     final primaryOk = await _smokeTestEphemeral();
     return compute(_uploadIsolate, primaryOk)
@@ -185,7 +194,10 @@ Future<double?> _downloadWithClient(
     }
   }
 
-  // Try primary; fall back on failure or when the smoke test flagged it down.
+  // Try primary; fall back on failure. When the smoke probe flagged primary
+  // down, the probe is still a different request shape and can be wrong
+  // (e.g. a proxy that rejects it), so demote primary to a single bounded
+  // recovery attempt instead of skipping it entirely.
   final results = usePrimary
       ? await Future.wait(
           [
@@ -195,7 +207,10 @@ Future<double?> _downloadWithClient(
           ],
           eagerError: false,
         )
-      : <double?>[];
+      : [
+          await singleRequest(primary)
+              .timeout(const Duration(seconds: 8), onTimeout: () => null),
+        ];
 
   final valid = results.whereType<double>().toList();
 
@@ -214,8 +229,8 @@ Future<double?> _downloadWithClient(
 /// Returns median Mbps; null if all requests fail.
 /// Note: no upload fallback URL — Cloudflare failure returns null.
 Future<double?> _uploadWithClient(http.Client client, String url,
-    {bool usePrimary = true}) async {
-  if (!usePrimary) return null; // No upload fallback URL exists.
+    {bool usePrimary = true,
+    Duration recoveryTimeout = const Duration(seconds: 15)}) async {
   final payload = Uint8List(5 * 1024 * 1024); // 5 MB of zeros
 
   Future<double?> singleUpload() async {
@@ -238,6 +253,15 @@ Future<double?> _uploadWithClient(http.Client client, String url,
     } catch (_) {
       return null;
     }
+  }
+
+  if (!usePrimary) {
+    // The probe flagged the endpoint down, but it is a different request
+    // contract and can be wrong (e.g. a proxy that rejects it). There is no
+    // upload fallback URL, so make one bounded attempt at the real request
+    // before giving up — the actual measurement is authoritative.
+    return await singleUpload()
+        .timeout(recoveryTimeout, onTimeout: () => null);
   }
 
   final results = await Future.wait(

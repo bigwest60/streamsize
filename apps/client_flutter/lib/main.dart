@@ -162,6 +162,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     final superseded = generation != _scanGeneration;
     if (_scanCompleted ||
         superseded ||
+        networkKey == 'unknown' || // Identity unestablished: never a match.
         cached == null ||
         cached.networkKey != networkKey ||
         cached.devices.isEmpty) {
@@ -198,9 +199,14 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     final currentKey = await _scanCache.currentNetworkKey();
     if (!mounted || generation != _scanGeneration) return;
     _networkKey = currentKey;
-    if (collectedKey != 'unknown' &&
-        currentKey != 'unknown' &&
-        collectedKey != currentKey) {
+    if (collectedKey == 'unknown' || currentKey == 'unknown') {
+      // Network identity could not be established: skip persistence rather
+      // than attributing devices to an unidentified network.
+      debugPrint(
+          '[main.dart] skipping scan persist: network identity unknown');
+      return;
+    }
+    if (collectedKey != currentKey) {
       // The network changed while this scan was running: the devices belong
       // to the old network and must not be saved under the new key.
       debugPrint(
