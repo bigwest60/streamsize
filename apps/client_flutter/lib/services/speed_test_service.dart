@@ -214,6 +214,14 @@ Future<double?> _downloadWithClient(
 
   final valid = results.whereType<double>().toList();
 
+  if (!usePrimary && valid.isNotEmpty) {
+    // The bounded recovery attempt against the real endpoint succeeded: the
+    // probe was wrong. Return this measurement immediately — waiting on the
+    // fallback could stall and let the outer timeout discard a good result.
+    valid.sort();
+    return valid[valid.length ~/ 2];
+  }
+
   if (valid.length < 2) {
     // Primary failed or insufficient; try fallback once.
     final fb = await singleRequest(fallback);

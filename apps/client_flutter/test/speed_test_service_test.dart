@@ -8,6 +8,30 @@ import 'package:streamsize_client/services/speed_test_service.dart';
 bool isProbe(http.Request request) =>
     request.url.toString().contains('measId=0&bytes=0');
 
+/// Minimal client whose primary download streams valid chunks (so elapsed
+/// time is measurable) and whose probe fails.
+class _RecoveryClient extends http.BaseClient {
+  _RecoveryClient();
+
+  final requested = <String>[];
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requested.add('${request.method} ${request.url}');
+    if (request.url.toString().contains('measId=0&bytes=0')) {
+      return http.StreamedResponse(const Stream<List<int>>.empty(), 500);
+    }
+    Stream<List<int>> chunks() async* {
+      for (var i = 0; i < 10; i++) {
+        yield List.filled(10000, 48);
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+    }
+
+    return http.StreamedResponse(chunks(), 200, contentLength: 100000);
+  }
+}
+
 void main() {
   test('download demotes primary to one bounded attempt when probe fails',
       () async {
@@ -16,6 +40,9 @@ void main() {
       client: MockClient((request) async {
         requested.add('${request.method} ${request.url}');
         if (isProbe(request)) return http.Response('', 500);
+        if (request.url.toString().contains('bytes=10000000')) {
+          return http.Response('', 500); // recovery attempt also fails
+        }
         return http.Response('0' * 1000, 200);
       }),
     );
@@ -32,6 +59,23 @@ void main() {
       requested.any((r) => r.contains('proof.ovh.net')),
       isTrue,
       reason: 'OVH fallback should still be attempted',
+    );
+  });
+
+  test('successful recovery download is returned without waiting for '
+      'fallback', () async {
+    final client = _RecoveryClient();
+    final service = SpeedTestService(client: client);
+
+    final result = await service.measureDownload();
+
+    expect(result, isNotNull, reason: 'the successful recovery measurement '
+        'must not be discarded');
+    expect(
+      client.requested.any((r) => r.contains('proof.ovh.net')),
+      isFalse,
+      reason: 'a stalled fallback must not be awaited after a successful '
+          'recovery',
     );
   });
 

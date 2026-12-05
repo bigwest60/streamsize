@@ -83,6 +83,10 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   final Map<String, DeviceCategory> _categoryOverrides = {};
   late final Future<void> _overridesLoaded;
   String? _networkKey;
+
+  /// Network the currently displayed scanned devices belong to, used to
+  /// revalidate retained results when a later scan fails.
+  String? _devicesNetworkKey;
   bool _scanCompleted = false;
   bool _cachedResultsShown = false;
 
@@ -177,6 +181,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     }
     setState(() {
       _devices = cached.devices.map(_applyOverride).toList();
+      _devicesNetworkKey = networkKey;
       _isScanning = false;
       _scenario = _scenario.copyWith(devices: _allDevices);
       _cachedResultsShown = true;
@@ -199,6 +204,12 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     final currentKey = await _scanCache.currentNetworkKey();
     if (!mounted || generation != _scanGeneration) return;
     _networkKey = currentKey;
+    if (collectedKey != 'unknown') {
+      // Remember which network the displayed devices belong to, so a later
+      // failed scan can revalidate them instead of silently retaining
+      // devices from a different network.
+      _devicesNetworkKey = collectedKey;
+    }
     if (collectedKey == 'unknown' || currentKey == 'unknown') {
       // Network identity could not be established: skip persistence rather
       // than attributing devices to an unidentified network.
@@ -243,10 +254,23 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     debugPrint('[main.dart] discovered ${result.devices.length} devices, platformSupportsScan=${result.platformSupportsScan}');
     if (!mounted || generation != _scanGeneration) return; // Superseded.
     if (!result.succeeded) {
-      // A failed scan is never authoritative: keep whatever results we
-      // already have (possibly none, while the cache read is still running)
-      // and never persist an empty scan over a valid cache.
-      setState(() => _isScanning = false);
+      // A failed scan is never authoritative: never persist an empty scan
+      // over a valid cache. Revalidate retained results against the current
+      // network: if the network changed since they were scanned, drop them
+      // instead of recommending devices from the wrong network.
+      final currentKey = await _scanCache.currentNetworkKey();
+      if (!mounted || generation != _scanGeneration) return;
+      final stale = _devicesNetworkKey != null &&
+          currentKey != 'unknown' &&
+          currentKey != _devicesNetworkKey;
+      setState(() {
+        if (stale) {
+          _devices = [];
+          _devicesNetworkKey = null;
+          _scenario = _scenario.copyWith(devices: _allDevices);
+        }
+        _isScanning = false;
+      });
       return;
     }
     setState(() {
@@ -285,6 +309,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     setState(() {
       _stepIndex = 0;
       _devices = [];
+      _devicesNetworkKey = null;
       _manualDevices.clear();
       _measuredDownloadMbps = null;
       _measuredUploadMbps = null;
