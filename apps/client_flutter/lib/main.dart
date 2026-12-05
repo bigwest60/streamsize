@@ -84,6 +84,10 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   String? _networkKey;
   bool _scanCompleted = false;
   bool _cachedResultsShown = false;
+
+  /// Monotonic scan counter: completions from superseded scans (e.g. an
+  /// initial discovery overtaken by an explicit rescan) are ignored.
+  int _scanGeneration = 0;
   bool _isScanning = true;
   bool _isSpeedTesting = false;
   bool _platformSupportsScan = true;
@@ -130,23 +134,37 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   }
 
   /// Apply the persisted scan when it matches the current network, unless a
-  /// fresh discovery already finished first.
+  /// fresh discovery already finished first. User category corrections are
+  /// always restored — even when the cached device list is skipped — so a
+  /// fresh scan can't persist over them and lose them.
   Future<void> _loadCachedScan() async {
+    final generation = _scanGeneration;
     final networkKey = await _scanCache.currentNetworkKey();
     final cached = await _scanCache.load();
-    if (!mounted || _scanCompleted) return;
-    _networkKey = networkKey;
-    if (cached != null &&
-        cached.networkKey == networkKey &&
-        cached.devices.isNotEmpty) {
-      _categoryOverrides.addAll(cached.overrides);
-      setState(() {
-        _devices = cached.devices.map(_applyOverride).toList();
-        _isScanning = false;
-        _scenario = _scenario.copyWith(devices: _allDevices);
-        _cachedResultsShown = true;
-      });
+    if (!mounted) return;
+    _networkKey ??= networkKey;
+    if (cached == null || cached.networkKey != networkKey) return;
+
+    _categoryOverrides.addAll(cached.overrides);
+
+    final superseded = generation != _scanGeneration;
+    if (_scanCompleted || superseded || cached.devices.isEmpty) {
+      if (_scanCompleted && !superseded && _categoryOverrides.isNotEmpty) {
+        // Re-apply corrections to the fresh results and persist them.
+        setState(() {
+          _devices = _devices.map(_applyOverride).toList();
+          _scenario = _scenario.copyWith(devices: _allDevices);
+        });
+        unawaited(_persistScan());
+      }
+      return;
     }
+    setState(() {
+      _devices = cached.devices.map(_applyOverride).toList();
+      _isScanning = false;
+      _scenario = _scenario.copyWith(devices: _allDevices);
+      _cachedResultsShown = true;
+    });
   }
 
   DetectedDevice _applyOverride(DetectedDevice device) {
@@ -167,10 +185,11 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   }
 
   Future<void> _discoverDevices() async {
+    final generation = ++_scanGeneration;
     debugPrint('[main.dart] _discoverDevices called');
     final result = await _discovery.discoverVisibleDevices();
     debugPrint('[main.dart] discovered ${result.devices.length} devices, platformSupportsScan=${result.platformSupportsScan}');
-    if (!mounted) return;
+    if (!mounted || generation != _scanGeneration) return; // Superseded.
     setState(() {
       _devices = result.devices.map(_applyOverride).toList();
       _platformSupportsScan = result.platformSupportsScan;

@@ -20,7 +20,7 @@ void main() {
 
   final scan = CachedScan(
     networkKey: '192.168.1',
-    savedAt: DateTime.parse('2026-01-01T00:00:00Z'),
+    savedAt: DateTime.now().subtract(const Duration(hours: 1)),
     devices: [
       DetectedDevice(
         displayName: 'Living Room TV',
@@ -72,5 +72,34 @@ void main() {
       ],
     });
     expect(parsed, isNull);
+  });
+
+  test('ignores scans older than the cache max age', () async {
+    final stale = CachedScan(
+      networkKey: '192.168.1',
+      savedAt: DateTime.now().subtract(ScanCacheService.cacheMaxAge +
+          const Duration(hours: 1)),
+      devices: scan.devices,
+      overrides: const {},
+    );
+    await service().save(stale);
+    expect(await service().load(), isNull);
+  });
+
+  test('concurrent saves serialize with the newest snapshot winning',
+      () async {
+    final older = CachedScan(
+      networkKey: '192.168.1',
+      savedAt: DateTime.now(),
+      devices: scan.devices,
+      overrides: const {'Living Room TV': DeviceCategory.phone},
+    );
+    // Both saves queue on the same service instance; the second must commit
+    // last and the file must remain valid JSON.
+    final svc = service();
+    await Future.wait([svc.save(older), svc.save(scan)]);
+    final loaded = await service().load();
+    expect(loaded, isNotNull);
+    expect(loaded!.overrides['Living Room TV'], DeviceCategory.console);
   });
 }
