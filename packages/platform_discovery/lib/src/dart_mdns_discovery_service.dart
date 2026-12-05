@@ -49,6 +49,8 @@ class DartMDNSDiscoveryService implements DiscoveryService {
       final subscriptions = <StreamSubscription<PtrResourceRecord>>[];
       final completer = Completer<void>();
       var pending = _serviceTypes.length;
+      var lookupErrors = 0;
+      var completedNormally = false;
 
       // Run all service-type lookups concurrently.
       for (final serviceType in _serviceTypes) {
@@ -71,6 +73,10 @@ class DartMDNSDiscoveryService implements DiscoveryService {
                 }
               },
               onError: (_) {
+                // An individual lookup error means the device list for
+                // that service type is incomplete: track it so the result
+                // is not reported as authoritative.
+                lookupErrors++;
                 pending--;
                 if (pending == 0 && !completer.isCompleted) {
                   completer.complete();
@@ -83,7 +89,7 @@ class DartMDNSDiscoveryService implements DiscoveryService {
 
       // Wait for all lookups to complete, or 5s overall deadline.
       await Future.any([
-        completer.future,
+        completer.future.then((_) => completedNormally = true),
         Future<void>.delayed(const Duration(seconds: 5)),
       ]);
 
@@ -92,6 +98,10 @@ class DartMDNSDiscoveryService implements DiscoveryService {
       return DiscoveryResult(
         devices: serviceNames.map(classifyDevice).toList(),
         platformSupportsScan: true,
+        // The result is authoritative only when every lookup completed
+        // without error and within the deadline; otherwise the device list
+        // is partial and must not replace valid cached results.
+        succeeded: lookupErrors == 0 && completedNormally,
       );
     } catch (_) {
       // Platform supports scan but the operation failed at runtime.
