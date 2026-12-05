@@ -262,4 +262,43 @@ void main() {
       expect(result, isNull);
     });
   });
+
+  group('aggregateDownloadMbps', () {
+    DateTime t(int ms) => DateTime.fromMillisecondsSinceEpoch(ms);
+
+    // 1,250,000 bytes = 10 megabits, so three streams over one second = 30
+    // Mbps; the math stays in whole numbers.
+    test('divides total measured bytes by the common window', () {
+      final result = aggregateDownloadMbps([
+        (measuredBytes: 1250000, start: t(0), end: t(1000)),
+        (measuredBytes: 1250000, start: t(0), end: t(1000)),
+        (measuredBytes: 1250000, start: t(0), end: t(1000)),
+      ]);
+      // 3 * 10 Mbit over 1s = 30 Mbps.
+      expect(result, closeTo(30.0, 0.001));
+    });
+
+    test('uses the common window, not the median, when streams finish at '
+        'different times', () {
+      // The median of the three per-stream rates would be ~10 Mbps (the
+      // early stream's rate); the aggregate is total bytes over the window.
+      final result = aggregateDownloadMbps([
+        (measuredBytes: 1250000, start: t(0), end: t(400)),
+        (measuredBytes: 1250000, start: t(0), end: t(1000)),
+        (measuredBytes: 1250000, start: t(0), end: t(1000)),
+      ]);
+      expect(result, closeTo(30.0, 0.001));
+    });
+
+    test('returns null when there are no samples', () {
+      expect(aggregateDownloadMbps([]), isNull);
+    });
+
+    test('returns null for a zero-duration window', () {
+      final result = aggregateDownloadMbps([
+        (measuredBytes: 1250000, start: t(500), end: t(500)),
+      ]);
+      expect(result, isNull);
+    });
+  });
 }

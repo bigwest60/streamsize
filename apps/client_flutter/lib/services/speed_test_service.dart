@@ -154,12 +154,19 @@ Future<double?> _uploadIsolate(bool usePrimary) async {
 
 /// Runs 3 parallel download requests using StreamedResponse.
 /// Skips the first 20% of bytes received (TCP slow-start avoidance).
-/// Returns the median Mbps across successful requests; if fewer than 2
-/// primary requests succeed, the fallback URL is tried once. Returns null
-/// only when no request succeeds.
+/// Returns the aggregate throughput — total measured bytes divided by the
+/// common window the streams spanned; if fewer than 2 primary requests
+/// succeed, the fallback URL is tried once. Returns null only when no
+/// request succeeds.
 Future<double?> _downloadWithClient(
     http.Client client, String primary, String fallback,
     {bool usePrimary = true}) async {
+  // Collects each successful stream's measured bytes and timing so the
+  // aggregate throughput can be computed over the common window they spanned
+  // (see [aggregateDownloadMbps]). Shared across the concurrent streams;
+  // appends happen on this isolate's event loop, so no locking is needed.
+  final samples = <DownloadStreamSample>[];
+
   Future<double?> singleRequest(String url,
       {bool Function()? cancelRequested,
       void Function(StreamSubscription<List<int>> sub)?
@@ -204,11 +211,18 @@ Future<double?> _downloadWithClient(
             completer.complete(null);
             return;
           }
-          final elapsedMs =
-              DateTime.now().difference(start).inMilliseconds;
-          completer.complete(elapsedMs <= 0
-              ? null
-              : (measuredBytes * 8) / (elapsedMs / 1000) / 1e6);
+          final end = DateTime.now();
+          final elapsedMs = end.difference(start).inMilliseconds;
+          if (elapsedMs <= 0) {
+            completer.complete(null);
+            return;
+          }
+          samples.add((
+            measuredBytes: measuredBytes,
+            start: start,
+            end: end,
+          ));
+          completer.complete((measuredBytes * 8) / (elapsedMs / 1000) / 1e6);
         },
         onError: (Object _) {
           if (!completer.isCompleted) completer.complete(null);
@@ -269,8 +283,7 @@ Future<double?> _downloadWithClient(
     // The bounded recovery attempt against the real endpoint succeeded: the
     // probe was wrong. Return this measurement immediately — waiting on the
     // fallback could stall and let the outer timeout discard a good result.
-    valid.sort();
-    return valid[valid.length ~/ 2];
+    return aggregateDownloadMbps(samples);
   }
 
   if (valid.length < 2) {
@@ -280,8 +293,7 @@ Future<double?> _downloadWithClient(
   }
 
   if (valid.isEmpty) return null;
-  valid.sort();
-  return valid[valid.length ~/ 2]; // median
+  return aggregateDownloadMbps(samples);
 }
 
 /// Sends 3 parallel 5 MB POSTs and measures upload throughput.
@@ -387,5 +399,41 @@ double? aggregateUploadCapacityMbps({
   if (elapsedMs <= 0) return null;
 
   final totalBytes = bytesPerStream * successful.length;
+  return (totalBytes * 8) / (elapsedMs / 1000) / 1e6;
+}
+
+/// One download stream's measurement: the bytes counted (past the slow-start
+/// skip) and the window over which they were received.
+typedef DownloadStreamSample = ({
+  int measuredBytes,
+  DateTime start,
+  DateTime end,
+});
+
+/// Computes the connection's aggregate download throughput from the
+/// successful streams' samples.
+///
+/// As with upload, capacity is the total measured bytes divided by the common
+/// window the streams spanned (earliest start to latest end) — not the median
+/// or the sum of per-stream rates. Three parallel streams share one
+/// connection, so on a saturated link each measures roughly a fraction of the
+/// available bandwidth; the median would understate capacity ~3x and could
+/// wrongly tell the user their line is "below the recommendation" when it is
+/// in fact sufficient.
+@visibleForTesting
+double? aggregateDownloadMbps(List<DownloadStreamSample> samples) {
+  if (samples.isEmpty) return null;
+
+  var windowStart = samples.first.start;
+  var windowEnd = samples.first.end;
+  for (final s in samples.skip(1)) {
+    if (s.start.isBefore(windowStart)) windowStart = s.start;
+    if (s.end.isAfter(windowEnd)) windowEnd = s.end;
+  }
+
+  final elapsedMs = windowEnd.difference(windowStart).inMilliseconds;
+  if (elapsedMs <= 0) return null;
+
+  final totalBytes = samples.fold<int>(0, (sum, s) => sum + s.measuredBytes);
   return (totalBytes * 8) / (elapsedMs / 1000) / 1e6;
 }
