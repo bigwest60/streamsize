@@ -191,4 +191,24 @@ void main() {
       reason: 'concurrent callers must not run divergent probes',
     );
   });
+
+  group('aggregateUploadCapacityMbps', () {
+    test('sums per-stream rates to recover aggregate capacity', () {
+      // Three concurrent streams each see ~1/3 of a saturated 90 Mbps link;
+      // the median would report 30, the aggregate reports the true 90.
+      expect(aggregateUploadCapacityMbps([30.0, 30.0, 30.0]), 90.0);
+    });
+
+    test('sums the successful streams when one fails', () {
+      expect(aggregateUploadCapacityMbps([30.0, null, 30.0]), 60.0);
+    });
+
+    test('returns a single stream unchanged', () {
+      expect(aggregateUploadCapacityMbps([42.5, null, null]), 42.5);
+    });
+
+    test('returns null when every stream fails', () {
+      expect(aggregateUploadCapacityMbps([null, null, null]), isNull);
+    });
+  });
 }

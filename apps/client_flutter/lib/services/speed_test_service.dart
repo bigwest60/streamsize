@@ -285,7 +285,8 @@ Future<double?> _downloadWithClient(
 }
 
 /// Sends 3 parallel 5 MB POSTs and measures upload throughput.
-/// Returns median Mbps; null if all requests fail.
+/// Returns the aggregate (summed) Mbps across successful streams — the
+/// connection's upload capacity — or null if all requests fail.
 /// Note: no upload fallback URL — Cloudflare failure returns null.
 Future<double?> _uploadWithClient(http.Client client, String url,
     {bool usePrimary = true,
@@ -328,8 +329,21 @@ Future<double?> _uploadWithClient(http.Client client, String url,
     eagerError: false,
   );
 
-  final valid = results.whereType<double>().toList();
+  return aggregateUploadCapacityMbps(results);
+}
+
+/// Combines per-stream upload measurements into a single capacity figure.
+///
+/// The three concurrent upload streams share one connection, so on a
+/// saturated link each stream measures roughly a fraction of the available
+/// bandwidth; their rates *sum* to the connection's aggregate upload
+/// capacity. Returning the median of per-stream rates instead would
+/// understate capacity (~3x for three streams) and could falsely report an
+/// upload shortfall in the savings logic. Because the streams compete for a
+/// single link, the sum never exceeds the true capacity.
+@visibleForTesting
+double? aggregateUploadCapacityMbps(List<double?> perStreamMbps) {
+  final valid = perStreamMbps.whereType<double>().toList();
   if (valid.isEmpty) return null;
-  valid.sort();
-  return valid[valid.length ~/ 2]; // median
+  return valid.fold<double>(0.0, (sum, mbps) => sum + mbps);
 }
