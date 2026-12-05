@@ -135,9 +135,15 @@ class RecommendationEngine {
     final uploadEstablishedByMeasurement = measuredUploadMbps != null &&
         measuredUploadMbps > 0 &&
         measuredUploadMbps >= requiredUpload;
+    // Direct evidence of insufficient upload stands on its own: if a speed
+    // test measured less than the modeled upload demand, the caveat fires
+    // even when no upload drivers were declared.
+    final measuredUploadInsufficient = measuredUploadMbps != null &&
+        measuredUploadMbps > 0 &&
+        measuredUploadMbps < requiredUpload;
     final matchedTierUploadUnverified = stepsDown == 0 &&
         !needsUpgrade &&
-        hasDeclaredUploadDrivers &&
+        (hasDeclaredUploadDrivers || measuredUploadInsufficient) &&
         !uploadEstablishedByMeasurement;
     var monthlySavings = 0.0;
     if (stepsDown > 0 && !uploadBlocksDownsize) {

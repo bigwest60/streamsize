@@ -260,6 +260,25 @@ void main() {
       expect(measured.matchedTierUploadUnverified, isTrue);
     });
 
+    test('insufficient measured upload fires the caveat without declared drivers', () {
+      // lowUploadScenario declares no upload drivers, but a measured 5 Mbps
+      // upload is below its modeled ~13 Mbps demand: direct evidence of
+      // insufficiency must not be ignored.
+      final insufficient = engine.estimateSavings(
+        lowUploadScenario(),
+        const CurrentPlan(downloadMbps: 300, monthlyPrice: 60),
+        measuredUploadMbps: 5,
+      );
+      expect(insufficient.matchedTierUploadUnverified, isTrue);
+
+      final sufficient = engine.estimateSavings(
+        lowUploadScenario(),
+        const CurrentPlan(downloadMbps: 300, monthlyPrice: 60),
+        measuredUploadMbps: 20,
+      );
+      expect(sufficient.matchedTierUploadUnverified, isFalse);
+    });
+
     test('detected cameras count as upload drivers even when undeclared', () {
       // A camera discovered on the network (or added manually) with the
       // declared camera counter left at zero still creates upload demand.

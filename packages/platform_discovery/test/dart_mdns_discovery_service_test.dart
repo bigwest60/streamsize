@@ -82,6 +82,30 @@ void main() {
     });
   });
 
+  group('DartMDNSDiscoveryService.serviceTypes', () {
+    test('includes every printer service type the classifier recognizes', () {
+      // The scan list must stay in sync with classifyDevice: a type the
+      // classifier recognizes but the scan never subscribes to is dead code.
+      const recognized = [
+        '_airplay._tcp',
+        '_googlecast._tcp',
+        '_hap._tcp',
+        '_raop._tcp',
+        '_smb._tcp',
+        '_rokus._tcp',
+        '_sonos._tcp',
+        '_ipp._tcp',
+        '_printer._tcp',
+        '_pdl-datastream._tcp',
+        '_uscan._tcp',
+      ];
+      for (final type in recognized) {
+        expect(DartMDNSDiscoveryService.serviceTypes, contains(type),
+            reason: 'scan list is missing $type');
+      }
+    });
+  });
+
   group('DartMDNSDiscoveryService.isPlatformSupported', () {
     test('returns bool', () {
       expect(DartMDNSDiscoveryService.isPlatformSupported, isA<bool>());

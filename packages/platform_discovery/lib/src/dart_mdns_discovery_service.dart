@@ -17,8 +17,10 @@ import 'discovery_service.dart';
 /// with medium confidence — the same safe default the macOS plugin uses
 /// when the `model=` TXT key is absent.
 class DartMDNSDiscoveryService implements DiscoveryService {
-  /// Service types to scan, matching the macOS Swift plugin.
-  static const _serviceTypes = [
+  /// Service types to scan, matching the macOS Swift plugin. Public so
+  /// tests can assert the scan list stays in sync with the classifier's
+  /// recognized types.
+  static const serviceTypes = [
     '_airplay._tcp',
     '_googlecast._tcp',
     '_hap._tcp',
@@ -28,6 +30,8 @@ class DartMDNSDiscoveryService implements DiscoveryService {
     '_sonos._tcp',
     '_ipp._tcp',
     '_printer._tcp',
+    '_pdl-datastream._tcp',
+    '_uscan._tcp',
   ];
 
   /// Per-lookup timeout for each mDNS service-type query.
@@ -62,12 +66,12 @@ class DartMDNSDiscoveryService implements DiscoveryService {
       final List<String> serviceNames = [];
       final subscriptions = <StreamSubscription<PtrResourceRecord>>[];
       final completer = Completer<void>();
-      var pending = _serviceTypes.length;
+      var pending = serviceTypes.length;
       var lookupErrors = 0;
       var completedNormally = false;
 
       // Run all service-type lookups concurrently.
-      for (final serviceType in _serviceTypes) {
+      for (final serviceType in serviceTypes) {
         final sub = client
             .lookup<PtrResourceRecord>(
               ResourceRecordQuery.serverPointer('$serviceType.local'),

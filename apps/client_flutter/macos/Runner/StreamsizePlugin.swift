@@ -33,6 +33,8 @@ class StreamsizePlugin: NSObject, FlutterPlugin {
             "_sonos._tcp",         // Sonos speakers
             "_ipp._tcp",           // Internet Printing Protocol printers
             "_printer._tcp",       // Line Printer Daemon printers
+            "_pdl-datastream._tcp", // HP/PDL raw-print stream printers
+            "_uscan._tcp",         // Scanner side of multifunction printers
         ]
 
         let dispatchGroup = DispatchGroup()
