@@ -26,6 +26,16 @@ class DartMDNSDiscoveryService implements DiscoveryService {
     '_smb._tcp',
   ];
 
+  /// Per-lookup timeout for each mDNS service-type query.
+  static const _lookupTimeout = Duration(seconds: 5);
+
+  /// Overall scan deadline. Must exceed [_lookupTimeout] with margin so the
+  /// per-lookup streams can close normally (fire `onDone`) after their own
+  /// timers expire. Without margin, scheduling jitter can let the overall
+  /// deadline win the race, marking a healthy scan as failed
+  /// (`succeeded: false`) and discarding its devices.
+  static const _overallDeadline = Duration(seconds: 6);
+
   /// Whether the current platform supports the [multicast_dns] package.
   /// This is false on macOS (which uses the native Swift plugin) and on
   /// the web; true on Windows and Linux.
@@ -57,7 +67,7 @@ class DartMDNSDiscoveryService implements DiscoveryService {
         final sub = client
             .lookup<PtrResourceRecord>(
               ResourceRecordQuery.serverPointer('$serviceType.local'),
-              timeout: const Duration(seconds: 5),
+              timeout: _lookupTimeout,
             )
             .listen(
               (ptr) {
@@ -87,10 +97,12 @@ class DartMDNSDiscoveryService implements DiscoveryService {
         subscriptions.add(sub);
       }
 
-      // Wait for all lookups to complete, or 5s overall deadline.
+      // Wait for all lookups to complete, or the overall deadline (which
+      // carries margin past the per-lookup timeout so healthy scans are not
+      // discarded — see [_overallDeadline]).
       await Future.any([
         completer.future.then((_) => completedNormally = true),
-        Future<void>.delayed(const Duration(seconds: 5)),
+        Future<void>.delayed(_overallDeadline),
       ]);
 
       await Future.wait(subscriptions.map((sub) => sub.cancel()));

@@ -104,8 +104,8 @@ packages/platform_discovery/   Discovery abstraction and current mock implementa
 ### Prerequisites
 
 Install:
-- Flutter 3.41+
-- Dart 3.11+ (included with Flutter)
+- Flutter 3.47+ (the app imports `package:material_ui`, which requires Flutter 3.47+; tested on 3.50 stable)
+- Dart 3.13+ (included with Flutter 3.47+)
 - Xcode for macOS development
 - Android Studio if you later want Android builds
 
