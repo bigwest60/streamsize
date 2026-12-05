@@ -319,6 +319,11 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _scanCompleted = true;
       _scanFailed = false;
       _renderedGeneration = generation;
+      // The new results have no verified network binding yet: clear any
+      // binding from the previous scan so a failed rescan cannot treat
+      // these devices as verified against the old network. The persist
+      // task re-establishes the binding once identity is resolved.
+      _devicesNetworkKey = null;
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
     unawaited(_persistScan(generation, collectedOnNetwork));
