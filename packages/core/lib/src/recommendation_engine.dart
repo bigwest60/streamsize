@@ -133,8 +133,13 @@ class RecommendationEngine {
         !needsUpgrade &&
         (hasDeclaredUploadDrivers || measuredUploadInsufficient) &&
         !uploadEstablishedByMeasurement;
+    // P1: a measured upload below demand means the connection *already*
+    // fails its upload requirement. Withhold the savings claim in that case
+    // — "downsize and save" would be misleading when upload is the real
+    // problem — and let the UI surface an upload warning instead.
+    final measuredUploadShortfall = stepsDown > 0 && measuredUploadInsufficient;
     var monthlySavings = 0.0;
-    if (stepsDown > 0 && !uploadBlocksDownsize) {
+    if (stepsDown > 0 && !uploadBlocksDownsize && !measuredUploadShortfall) {
       monthlySavings = stepsDown * assumptions.typicalMonthlyPriceDeltaPerTierStep;
       if (monthlySavings > currentPlan.monthlyPrice) {
         monthlySavings = currentPlan.monthlyPrice;
@@ -148,6 +153,7 @@ class RecommendationEngine {
       downgradeBlockedByUpload: uploadBlocksDownsize,
       needsUpgrade: needsUpgrade,
       matchedTierUploadUnverified: matchedTierUploadUnverified,
+      measuredUploadShortfall: measuredUploadShortfall,
     );
   }
 

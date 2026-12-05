@@ -134,6 +134,21 @@ void main() {
       expect(find.text('Check upload speed before downsizing'), findsOneWidget);
       expect(find.text('Your plan looks right-sized'), findsNothing);
     });
+
+    testWidgets('shows an upload warning instead of savings when measured upload is short', (tester) async {
+      await _pumpResults(
+        tester,
+        savings: const SavingsEstimate(
+          recommendedDownloadMbps: 300,
+          currentDownloadMbps: 1000,
+          currentMonthlyPrice: 80,
+          estimatedMonthlySavings: 0,
+          measuredUploadShortfall: true,
+        ),
+      );
+      expect(find.text('Your upload is below what your household needs'), findsOneWidget);
+      expect(find.text('You may be overpaying'), findsNothing);
+    });
   });
 
   group('ResultsStep calibration note', () {
@@ -262,6 +277,19 @@ void main() {
       );
       final line = savingsSummaryLine(savings)!;
       expect(line, contains('verify the upload speed'));
+      expect(line, isNot(contains('Estimated savings')));
+    });
+
+    test('savingsSummaryLine flags a measured upload shortfall', () {
+      const savings = SavingsEstimate(
+        recommendedDownloadMbps: 300,
+        currentDownloadMbps: 1000,
+        currentMonthlyPrice: 80,
+        estimatedMonthlySavings: 0,
+        measuredUploadShortfall: true,
+      );
+      final line = savingsSummaryLine(savings)!;
+      expect(line, contains('below what your household needs'));
       expect(line, isNot(contains('Estimated savings')));
     });
 

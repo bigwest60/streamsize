@@ -12,6 +12,10 @@ String _money(double value) =>
 /// user did not answer the optional current-plan question.
 String? savingsSummaryLine(SavingsEstimate? savings) {
   if (savings == null) return null;
+  if (savings.measuredUploadShortfall) {
+    return 'Your speed test measured an upload speed below what your household needs - '
+        'upload is worth fixing regardless of your download tier.';
+  }
   if (savings.isOverpaying) {
     return 'Estimated savings by downsizing from ${savings.currentDownloadMbps} Mbps to '
         '${savings.recommendedDownloadMbps} Mbps: ~\$${_money(savings.estimatedMonthlySavings)}/mo '

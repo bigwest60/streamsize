@@ -216,6 +216,7 @@ class SavingsEstimate {
     this.downgradeBlockedByUpload = false,
     this.needsUpgrade = false,
     this.matchedTierUploadUnverified = false,
+    this.measuredUploadShortfall = false,
   });
 
   final int recommendedDownloadMbps;
@@ -247,6 +248,14 @@ class SavingsEstimate {
   /// assumed tier pairing is not proof of upload capacity, so the plan
   /// cannot be declared fully right-sized without this caveat.
   final bool matchedTierUploadUnverified;
+
+  /// True when the current plan sits above the recommended tier (a downgrade
+  /// is possible) *and* a speed test measured an upload speed below the
+  /// household's modeled upload demand. In that case the savings claim is
+  /// withheld: the connection already fails its upload requirement, so
+  /// "downsize and save" would be misleading. The UI surfaces an upload
+  /// warning instead.
+  final bool measuredUploadShortfall;
 
   double get estimatedAnnualSavings => estimatedMonthlySavings * 12;
 

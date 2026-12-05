@@ -290,6 +290,12 @@ class _SavingsBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final (icon, color, title, body) = switch (savings) {
+      var s when s.measuredUploadShortfall => (
+          Icons.upload_rounded,
+          const Color(0xFFE09A3E),
+          'Your upload is below what your household needs',
+          'Your speed test measured an upload speed below what your home uses (cameras, video calls, backups). Upload is worth fixing regardless of your download tier — check your plan\'s upload speed or the upload-heavy devices on your network.',
+        ),
       var s when s.isOverpaying => (
           Icons.savings_rounded,
           const Color(0xFF3FA56A),

@@ -287,6 +287,34 @@ void main() {
       expect(sufficient.matchedTierUploadUnverified, isFalse);
     });
 
+    test('withholds savings when a measured upload shortfall blocks downsizing', () {
+      // lowUploadScenario recommends 300 with only ~13 Mbps upload demand
+      // (under the tier's 50 Mbps assumed capacity, so the downgrade is not
+      // blocked by the *assumed* pairing). A 1000 Mbps plan is two tiers up,
+      // but a measured 5 Mbps upload is below demand: withhold the savings
+      // claim — the connection already fails its upload requirement.
+      final savings = engine.estimateSavings(
+        lowUploadScenario(),
+        const CurrentPlan(downloadMbps: 1000, monthlyPrice: 80),
+        measuredUploadMbps: 5,
+      );
+      expect(savings.measuredUploadShortfall, isTrue);
+      expect(savings.downgradeBlockedByUpload, isFalse);
+      expect(savings.estimatedMonthlySavings, 0);
+      expect(savings.isOverpaying, isFalse);
+    });
+
+    test('still claims savings when measured upload covers demand', () {
+      final savings = engine.estimateSavings(
+        lowUploadScenario(),
+        const CurrentPlan(downloadMbps: 1000, monthlyPrice: 80),
+        measuredUploadMbps: 20,
+      );
+      expect(savings.measuredUploadShortfall, isFalse);
+      expect(savings.estimatedMonthlySavings, 30);
+      expect(savings.isOverpaying, isTrue);
+    });
+
     test('detected cameras count as upload drivers even when undeclared', () {
       // A camera discovered on the network (or added manually) with the
       // declared camera counter left at zero still creates upload demand.
