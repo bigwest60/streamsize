@@ -193,22 +193,73 @@ void main() {
   });
 
   group('aggregateUploadCapacityMbps', () {
-    test('sums per-stream rates to recover aggregate capacity', () {
-      // Three concurrent streams each see ~1/3 of a saturated 90 Mbps link;
-      // the median would report 30, the aggregate reports the true 90.
-      expect(aggregateUploadCapacityMbps([30.0, 30.0, 30.0]), 90.0);
+    DateTime t(int ms) => DateTime.fromMillisecondsSinceEpoch(ms);
+
+    // 1,250,000 bytes = 10 megabits, so three streams over one second = 30
+    // Mbps; the math stays in whole numbers.
+    const bytes = 1250000;
+
+    test('divides total bytes by the common window', () {
+      final result = aggregateUploadCapacityMbps(
+        bytesPerStream: bytes,
+        streams: [
+          (start: t(0), end: t(1000), success: true),
+          (start: t(0), end: t(1000), success: true),
+          (start: t(0), end: t(1000), success: true),
+        ],
+      );
+      // 3 * 10 Mbit over 1s = 30 Mbps.
+      expect(result, closeTo(30.0, 0.001));
     });
 
-    test('sums the successful streams when one fails', () {
-      expect(aggregateUploadCapacityMbps([30.0, null, 30.0]), 60.0);
+    test('uses the common window, not summed per-stream rates, when streams '
+        'finish at different times', () {
+      // Stream A finishes early; B and C run to 1000ms. Summing per-stream
+      // rates would overstate capacity (A alone is 10 Mbit / 0.4s = 25
+      // Mbps); the aggregate is total bytes over the 0..1000ms window.
+      final result = aggregateUploadCapacityMbps(
+        bytesPerStream: bytes,
+        streams: [
+          (start: t(0), end: t(400), success: true),
+          (start: t(0), end: t(1000), success: true),
+          (start: t(0), end: t(1000), success: true),
+        ],
+      );
+      expect(result, closeTo(30.0, 0.001));
     });
 
-    test('returns a single stream unchanged', () {
-      expect(aggregateUploadCapacityMbps([42.5, null, null]), 42.5);
+    test('counts only successful streams', () {
+      final result = aggregateUploadCapacityMbps(
+        bytesPerStream: bytes,
+        streams: [
+          (start: t(0), end: t(1000), success: true),
+          (start: t(0), end: t(1000), success: true),
+          (start: t(0), end: t(1000), success: false),
+        ],
+      );
+      // 2 * 10 Mbit over 1s = 20 Mbps.
+      expect(result, closeTo(20.0, 0.001));
     });
 
     test('returns null when every stream fails', () {
-      expect(aggregateUploadCapacityMbps([null, null, null]), isNull);
+      final result = aggregateUploadCapacityMbps(
+        bytesPerStream: bytes,
+        streams: [
+          (start: t(0), end: t(1000), success: false),
+          (start: t(0), end: t(1000), success: false),
+        ],
+      );
+      expect(result, isNull);
+    });
+
+    test('returns null for a zero-duration window', () {
+      final result = aggregateUploadCapacityMbps(
+        bytesPerStream: bytes,
+        streams: [
+          (start: t(500), end: t(500), success: true),
+        ],
+      );
+      expect(result, isNull);
     });
   });
 }

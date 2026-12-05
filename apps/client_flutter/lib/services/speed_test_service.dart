@@ -285,33 +285,38 @@ Future<double?> _downloadWithClient(
 }
 
 /// Sends 3 parallel 5 MB POSTs and measures upload throughput.
-/// Returns the aggregate (summed) Mbps across successful streams — the
-/// connection's upload capacity — or null if all requests fail.
-/// Note: no upload fallback URL — Cloudflare failure returns null.
+/// Returns the connection's aggregate upload capacity — total bytes
+/// successfully uploaded divided by the common window the streams spanned —
+/// or null if all requests fail. Note: no upload fallback URL; a Cloudflare
+/// failure returns null.
 Future<double?> _uploadWithClient(http.Client client, String url,
     {bool usePrimary = true,
     Duration recoveryTimeout = const Duration(seconds: 15)}) async {
   final payload = Uint8List(5 * 1024 * 1024); // 5 MB of zeros
 
-  Future<double?> singleUpload() async {
+  // Runs one upload stream and reports when it ran and whether it succeeded.
+  // Timing is captured per stream so the caller can compute the aggregate
+  // over a common window instead of summing non-concurrent per-stream rates.
+  Future<UploadStreamResult> runUpload() async {
+    final start = DateTime.now();
     try {
       final request = http.StreamedRequest('POST', Uri.parse(url));
       request.headers['Content-Type'] = 'application/octet-stream';
       request.headers['Content-Length'] = payload.length.toString();
 
-      final start = DateTime.now();
       request.sink.add(payload);
       await request.sink.close();
 
       final response = await client.send(request);
       await response.stream.drain<void>();
 
-      if (response.statusCode != 200) return null;
-      final elapsedMs = DateTime.now().difference(start).inMilliseconds;
-      if (elapsedMs <= 0) return null;
-      return (payload.length * 8) / (elapsedMs / 1000) / 1e6;
+      return (
+        start: start,
+        end: DateTime.now(),
+        success: response.statusCode == 200,
+      );
     } catch (_) {
-      return null;
+      return (start: start, end: DateTime.now(), success: false);
     }
   }
 
@@ -319,31 +324,68 @@ Future<double?> _uploadWithClient(http.Client client, String url,
     // The probe flagged the endpoint down, but it is a different request
     // contract and can be wrong (e.g. a proxy that rejects it). There is no
     // upload fallback URL, so make one bounded attempt at the real request
-    // before giving up — the actual measurement is authoritative.
-    return await singleUpload()
-        .timeout(recoveryTimeout, onTimeout: () => null);
+    // before giving up — the actual measurement is authoritative. A single
+    // stream's own rate is the measurement here.
+    final UploadStreamResult result;
+    try {
+      result = await runUpload().timeout(recoveryTimeout);
+    } on TimeoutException {
+      return null;
+    }
+    if (!result.success) return null;
+    final elapsedMs = result.end.difference(result.start).inMilliseconds;
+    if (elapsedMs <= 0) return null;
+    return (payload.length * 8) / (elapsedMs / 1000) / 1e6;
   }
 
   final results = await Future.wait(
-    [singleUpload(), singleUpload(), singleUpload()],
+    [runUpload(), runUpload(), runUpload()],
     eagerError: false,
   );
 
-  return aggregateUploadCapacityMbps(results);
+  return aggregateUploadCapacityMbps(
+    bytesPerStream: payload.length,
+    streams: results,
+  );
 }
 
-/// Combines per-stream upload measurements into a single capacity figure.
+/// One upload stream's outcome: when it ran and whether it succeeded.
+typedef UploadStreamResult = ({
+  DateTime start,
+  DateTime end,
+  bool success,
+});
+
+/// Computes the connection's aggregate upload capacity from concurrent
+/// stream results.
 ///
-/// The three concurrent upload streams share one connection, so on a
-/// saturated link each stream measures roughly a fraction of the available
-/// bandwidth; their rates *sum* to the connection's aggregate upload
-/// capacity. Returning the median of per-stream rates instead would
-/// understate capacity (~3x for three streams) and could falsely report an
-/// upload shortfall in the savings logic. Because the streams compete for a
-/// single link, the sum never exceeds the true capacity.
+/// Capacity is the total bytes the successful streams uploaded divided by
+/// the common window they spanned (earliest start to latest end) — *not*
+/// the sum of their individual average rates. The streams share one
+/// connection, so when they finish at different times a stream that finishes
+/// later can use bandwidth freed by an earlier one; their full-duration
+/// averages are then not concurrent and summing them overstates capacity.
+/// Total bytes over the common window is conservative and never exceeds the
+/// true capacity, which matters because the savings logic treats the result
+/// as definitive evidence of upload adequacy.
 @visibleForTesting
-double? aggregateUploadCapacityMbps(List<double?> perStreamMbps) {
-  final valid = perStreamMbps.whereType<double>().toList();
-  if (valid.isEmpty) return null;
-  return valid.fold<double>(0.0, (sum, mbps) => sum + mbps);
+double? aggregateUploadCapacityMbps({
+  required int bytesPerStream,
+  required List<UploadStreamResult> streams,
+}) {
+  final successful = streams.where((s) => s.success).toList();
+  if (successful.isEmpty) return null;
+
+  var windowStart = successful.first.start;
+  var windowEnd = successful.first.end;
+  for (final s in successful.skip(1)) {
+    if (s.start.isBefore(windowStart)) windowStart = s.start;
+    if (s.end.isAfter(windowEnd)) windowEnd = s.end;
+  }
+
+  final elapsedMs = windowEnd.difference(windowStart).inMilliseconds;
+  if (elapsedMs <= 0) return null;
+
+  final totalBytes = bytesPerStream * successful.length;
+  return (totalBytes * 8) / (elapsedMs / 1000) / 1e6;
 }
