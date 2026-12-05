@@ -56,7 +56,10 @@ class MDNSDiscoveryService implements DiscoveryService {
           }) ??
           [];
       return DiscoveryResult(
-        devices: names.map(classifyDevice).toList(),
+        // Deduplicate: one physical device can advertise several service
+        // types (e.g. an Apple TV on _airplay and _raop) and must be
+        // counted once, not once per service type.
+        devices: deduplicateDevices(names.map(classifyDevice)),
         platformSupportsScan: true,
         succeeded: !timedOut,
       );

@@ -50,3 +50,23 @@ jobs:
 
       - name: Test Flutter app
         run: cd apps/client_flutter && flutter test
+
+  build-macos:
+    name: Build macOS app
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Install dependencies
+        run: |
+          flutter pub get
+          cd packages/core && dart pub get
+          cd ../platform_discovery && flutter pub get
+          cd ../../apps/client_flutter && flutter pub get
+
+      - name: Build macOS (debug)
+        run: cd apps/client_flutter && flutter build macos --debug

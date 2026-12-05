@@ -13,8 +13,13 @@ import 'services/export_service.dart';
 import 'services/scan_cache_service.dart';
 import 'services/speed_test_service.dart';
 import 'widgets/add_device_modal.dart';
+import 'widgets/ambient_glow.dart';
+import 'widgets/devices_step.dart';
+import 'widgets/flow_card.dart';
+import 'widgets/intro_panel.dart';
 import 'widgets/results_step.dart';
-import 'widgets/spotlight_card.dart';
+import 'widgets/usage_step.dart';
+import 'widgets/welcome_step.dart';
 
 void main() {
   runApp(const StreamsizeApp());
@@ -77,6 +82,11 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   late HouseholdScenario _scenario;
   List<DetectedDevice> _devices = [];
   final List<DetectedDevice> _manualDevices = [];
+
+  /// Optional user-reported current plan: advertised tier (Mbps) and monthly
+  /// price. When both are set, the results screen shows a savings estimate.
+  int? _currentTierMbps;
+  double? _currentMonthlyPrice;
 
   /// User category corrections keyed by device display name, persisted so
   /// they survive restarts (see TODOS.md: scan results persistence).
@@ -407,6 +417,8 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _refreshFailedRetained = false;
       _scanGeneration++;
       _scenario = _defaultScenario();
+      _currentTierMbps = null;
+      _currentMonthlyPrice = null;
     });
     _discoverDevices();
   }
@@ -464,12 +476,16 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     if (_isSpeedTesting) return;
     final runId = ++_speedTestRunId;
     setState(() => _isSpeedTesting = true);
-    final results = await Future.wait([
-      _speedTest.measureDownload(),
-      _speedTest.measureUpload(),
-    ]);
-    if (!mounted) return;
-    if (runId != _speedTestRunId) return;
+    // Measure the two directions sequentially: concurrent download and
+    // upload transfers compete for the same connection, which can understate
+    // the upload result. The upload figure is used as evidence of upload
+    // adequacy (and to withhold savings claims), so it must reflect the
+    // line's standalone capacity rather than a contention-depressed value.
+    final downloadMbps = await _speedTest.measureDownload();
+    if (!mounted || runId != _speedTestRunId) return;
+    final uploadMbps = await _speedTest.measureUpload();
+    if (!mounted || runId != _speedTestRunId) return;
+    final results = [downloadMbps, uploadMbps];
     final bothFailed = results[0] == null && results[1] == null;
     setState(() {
       _measuredDownloadMbps = results[0];
@@ -501,8 +517,21 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     }
   }
 
+  /// The user-reported current plan, or null when the optional question was
+  /// skipped (no speed selected). The price is optional: a speed-only answer
+  /// still produces a tier-sizing comparison; only the monetary savings
+  /// estimate is suppressed when the price is missing or invalid.
+  CurrentPlan? get _currentPlan {
+    final tier = _currentTierMbps;
+    if (tier == null) return null;
+    final price = _currentMonthlyPrice;
+    final normalizedPrice = (price != null && price > 0) ? price : null;
+    return CurrentPlan(downloadMbps: tier, monthlyPrice: normalizedPrice);
+  }
+
   Future<void> _shareText(PlanRecommendation recommendation) async {
-    final text = buildShareText(recommendation, _scenario);
+    final text =
+        buildShareText(recommendation, _scenario, savings: _savingsFor());
     try {
       await Share.share(text);
     } catch (_) {
@@ -517,7 +546,11 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
 
   Future<void> _exportPdf(PlanRecommendation recommendation) async {
     try {
-      final bytes = await generateResultPdf(recommendation, _scenario);
+      final bytes = await generateResultPdf(
+        recommendation,
+        _scenario,
+        savings: _savingsFor(),
+      );
       final tempDir = await getTemporaryDirectory();
       final file = File(p.join(tempDir.path, 'streamsize_recommendation.pdf'));
       await file.writeAsBytes(bytes, flush: true);
@@ -532,12 +565,34 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     }
   }
 
+  /// Savings estimate for the current scenario, or null when the user has
+  /// not (fully) answered the optional current-plan question.
+  SavingsEstimate? _savingsFor() {
+    final plan = _currentPlan;
+    if (plan == null) return null;
+    return _engine.estimateSavings(
+      _scenario,
+      plan,
+      measuredDownloadMbps: _measuredDownloadMbps,
+      // A measured upload speed is the only establishing evidence we ever
+      // get for upload adequacy; feed it in so a matched-tier plan can be
+      // declared right-sized without the upload caveat.
+      measuredUploadMbps: _measuredUploadMbps,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final recommendation = _engine.buildRecommendation(_scenario);
+    // A measured line speed (from the optional speed test) calibrates the
+    // recommendation: it is surfaced as a reason and raises confidence.
+    final recommendation = _engine.buildRecommendation(
+      _scenario,
+      measuredDownloadMbps: _measuredDownloadMbps,
+    );
+    final savings = _savingsFor();
     final steps = [
-      _WelcomeStep(recommendation: recommendation, isScanning: _isScanning),
-      _DevicesStep(
+      WelcomeStep(recommendation: recommendation, isScanning: _isScanning),
+      DevicesStep(
         devices: _allDevices,
         isScanning: _isScanning,
         scanFailed: _scanFailed,
@@ -547,7 +602,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
         onAddDeviceManually: _addDeviceManually,
         onRescan: _rescan,
       ),
-      _UsageStep(
+      UsageStep(
         scenario: _scenario,
         onHomeProfileChanged: (value) => setState(() {
           _scenario = _scenario.copyWith(homeProfile: value);
@@ -576,10 +631,15 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
         onCloudBackupChanged: (value) => setState(() {
           _scenario = _scenario.copyWith(cloudBackupEnabled: value);
         }),
+        currentTierMbps: _currentTierMbps,
+        currentMonthlyPrice: _currentMonthlyPrice,
+        onCurrentTierChanged: (value) => setState(() => _currentTierMbps = value),
+        onCurrentPriceChanged: (value) => setState(() => _currentMonthlyPrice = value),
       ),
       ResultsStep(
         recommendation: recommendation,
         scenario: _scenario,
+        savings: savings,
         isSpeedTesting: _isSpeedTesting,
         measuredDownloadMbps: _measuredDownloadMbps,
         measuredUploadMbps: _measuredUploadMbps,
@@ -595,12 +655,12 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
           const Positioned(
             top: -120,
             left: -20,
-            child: _AmbientGlow(color: Color(0xFFF6C9A9), size: 280),
+            child: AmbientGlow(color: Color(0xFFF6C9A9), size: 280),
           ),
           const Positioned(
             right: -90,
             bottom: -40,
-            child: _AmbientGlow(color: Color(0xFFF5C9A0), size: 260),
+            child: AmbientGlow(color: Color(0xFFF5C9A0), size: 260),
           ),
           SafeArea(
             child: Center(
@@ -618,7 +678,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
                                 Expanded(
                                   flex: 4,
                                   child: SingleChildScrollView(
-                                    child: _IntroPanel(
+                                    child: IntroPanel(
                                       stepIndex: _stepIndex,
                                       recommendation: recommendation,
                                       deviceCount: _allDevices.length,
@@ -629,7 +689,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
                                 Expanded(
                                   flex: 5,
                                   child: SingleChildScrollView(
-                                    child: _FlowCard(
+                                    child: FlowCard(
                                       stepIndex: _stepIndex,
                                       onBack: _stepIndex == 0
                                           ? null
@@ -647,13 +707,13 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
                             )
                           : ListView(
                               children: [
-                                _IntroPanel(
+                                IntroPanel(
                                   stepIndex: _stepIndex,
                                   recommendation: recommendation,
                                   deviceCount: _allDevices.length,
                                 ),
                                 const SizedBox(height: 20),
-                                _FlowCard(
+                                FlowCard(
                                   stepIndex: _stepIndex,
                                   onBack: _stepIndex == 0
                                       ? null
@@ -675,1186 +735,6 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _IntroPanel extends StatelessWidget {
-  const _IntroPanel({
-    required this.stepIndex,
-    required this.recommendation,
-    required this.deviceCount,
-  });
-
-  final int stepIndex;
-  final PlanRecommendation recommendation;
-  final int deviceCount;
-
-  static const _stepTitles = [
-    'Welcome',
-    'Check devices',
-    'Peak usage',
-    'Recommendation',
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(30),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(36),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFFF3D7BC), Color(0xFFF9EAD8), Color(0xFFF7F2EB)],
-        ),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x12000000),
-            blurRadius: 32,
-            offset: Offset(0, 14),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Semantics(
-            label: 'Streamsize guide: helps you find the right internet plan for your home.',
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.75),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: const Text('Streamsize guide'),
-            ),
-          ),
-          const SizedBox(height: 26),
-          Text(
-            'Find the plan your home actually needs.',
-            style: theme.textTheme.displaySmall?.copyWith(
-              fontWeight: FontWeight.w700,
-              height: 1.05,
-            ),
-            semanticsLabel: 'Streamsize: find the internet plan your home actually needs.',
-          ),
-          const SizedBox(height: 12),
-          Text(
-            'Answer three quick questions — check your devices, describe peak usage, and get a recommendation sized to your household.',
-            style: theme.textTheme.titleMedium?.copyWith(height: 1.45),
-          ),
-          const SizedBox(height: 30),
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.72),
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('What we already know', style: theme.textTheme.titleMedium),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _MetricTile(
-                        label: 'Visible devices',
-                        value: '$deviceCount',
-                        icon: Icons.devices_rounded,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _MetricTile(
-                        label: 'Current estimate',
-                        value: '${recommendation.downloadMbps} Mbps',
-                        icon: Icons.speed_rounded,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 30),
-          ...List.generate(
-            _stepTitles.length,
-            (index) => Padding(
-              padding: const EdgeInsets.only(bottom: 14),
-              child: Semantics(
-                label: 'Step ${index + 1}: ${_stepTitles[index]}${index < stepIndex ? ' (completed)' : index == stepIndex ? ' (current)' : ''}',
-                container: true,
-                child: ExcludeSemantics(
-                  child: Row(
-                    children: [
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: index <= stepIndex ? const Color(0xFFE07A5F) : Colors.white,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          '${index + 1}',
-                          style: TextStyle(
-                            color: index <= stepIndex ? Colors.white : const Color(0xFF5C5468),
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Text(_stepTitles[index], style: theme.textTheme.titleMedium),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 30),
-          Container(
-            padding: const EdgeInsets.all(22),
-            decoration: BoxDecoration(
-              color: const Color(0xFF2D1E2F),
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'A gentle nudge',
-                  style: TextStyle(color: Color(0xFFF0E0F8)),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Most households with your profile do not need gigabit.',
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'We will show you what is truly necessary and what is just sales pressure.',
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    color: const Color(0xFFF0E0F8),
-                    height: 1.45,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _FlowCard extends StatelessWidget {
-  const _FlowCard({
-    required this.stepIndex,
-    required this.child,
-    this.onBack,
-    this.onNext,
-  });
-
-  final int stepIndex;
-  final Widget child;
-  final VoidCallback? onBack;
-  final VoidCallback? onNext;
-
-  @override
-  Widget build(BuildContext context) {
-    final isLast = stepIndex == 3;
-    return Container(
-      padding: const EdgeInsets.all(30),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.88),
-        borderRadius: BorderRadius.circular(36),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.8)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x12000000),
-            blurRadius: 36,
-            offset: Offset(0, 16),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _ProgressHeader(stepIndex: stepIndex),
-          const SizedBox(height: 28),
-          child,
-          const SizedBox(height: 28),
-          Row(
-            children: [
-              if (onBack != null)
-                Builder(builder: (context) {
-                  final backLabel = 'Back to step $stepIndex of 4';
-                  return Tooltip(
-                    message: backLabel,
-                    child: OutlinedButton(
-                      onPressed: onBack,
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                      ),
-                      child: Semantics(
-                        label: backLabel,
-                        child: const Text('Back'),
-                      ),
-                    ),
-                  );
-                }),
-              const Spacer(),
-              Builder(builder: (context) {
-                final nextLabel = isLast ? 'Start over from the beginning' : 'Continue to step ${stepIndex + 2} of 4';
-                return Tooltip(
-                  message: nextLabel,
-                  child: FilledButton(
-                    onPressed: onNext,
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                    ),
-                    child: Semantics(
-                      label: nextLabel,
-                      child: Text(isLast ? 'Start over' : 'Continue'),
-                    ),
-                  ),
-                );
-              }),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _WelcomeStep extends StatelessWidget {
-  const _WelcomeStep({required this.recommendation, required this.isScanning});
-
-  final PlanRecommendation recommendation;
-  final bool isScanning;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('A simpler way to size your internet', style: theme.textTheme.headlineSmall),
-        const SizedBox(height: 12),
-        Text(
-          'We will walk you through three quick steps: check what is on your network, tell us about your busiest moments, and get a plain-English recommendation.',
-          style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
-        ),
-        const SizedBox(height: 26),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: const [
-            _FeatureChip(label: 'Quick device check'),
-            _FeatureChip(label: 'Peak usage questions'),
-            _FeatureChip(label: 'Plain-English results'),
-          ],
-        ),
-        if (isScanning) ...[
-          const SizedBox(height: 20),
-          Semantics(
-            label: 'Scanning your network for devices. Please wait.',
-            container: true,
-            child: ExcludeSemantics(
-              child: Row(
-                children: [
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  const SizedBox(width: 10),
-                  Text('Scanning your network...', style: theme.textTheme.bodyMedium),
-                ],
-              ),
-            ),
-          ),
-        ],
-        const SizedBox(height: 28),
-        Semantics(
-          label: 'You are close to an answer. Right now tracking toward ${recommendation.planLabel}.',
-          container: true,
-          child: ExcludeSemantics(
-            child: Container(
-            padding: const EdgeInsets.all(22),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFFFFF7F0), Color(0xFFF5EDE4)],
-              ),
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 58,
-                  height: 58,
-                  decoration: const BoxDecoration(
-                    color: Color(0xFFE07A5F),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.wifi_tethering_rounded, color: Colors.white),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('You are already close to an answer', style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Right now, your sample household is tracking toward ${recommendation.planLabel}. Tap Continue to refine that over the next few screens.',
-                        style: theme.textTheme.bodyLarge?.copyWith(height: 1.45),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _DevicesStep extends StatelessWidget {
-  const _DevicesStep({
-    required this.devices,
-    required this.isScanning,
-    required this.scanFailed,
-    required this.refreshFailedRetained,
-    required this.platformSupportsScan,
-    required this.onCategoryChanged,
-    required this.onAddDeviceManually,
-    required this.onRescan,
-  });
-
-  final List<DetectedDevice> devices;
-  final bool isScanning;
-  final bool scanFailed;
-
-  /// True when a failed refresh retained the previous device list; the UI
-  /// shows a staleness warning alongside the retained devices.
-  final bool refreshFailedRetained;
-  final bool platformSupportsScan;
-  final void Function(DetectedDevice device, DeviceCategory category) onCategoryChanged;
-  final VoidCallback onAddDeviceManually;
-  final VoidCallback onRescan;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final highConfidence = devices.where((device) => device.confidence == ConfidenceScore.high).length;
-    final wiredCount = devices.where((device) => device.connection == ConnectionType.ethernet).length;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('Review your home scan', style: theme.textTheme.headlineSmall),
-        const SizedBox(height: 12),
-        Text(
-          'We found a few likely devices on the network and grouped them by what they appear to be. You can fine-tune anything that looks off before we make the recommendation.',
-          style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
-        ),
-        const SizedBox(height: 24),
-        if (scanFailed && !isScanning) ...[
-          Semantics(
-            label:
-                'The network scan could not be completed. Check your connection and try again, or add your devices manually below.',
-            container: true,
-            child: ExcludeSemantics(
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(22),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF7F0),
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: const Color(0xFFF0E3D8)),
-                ),
-                child: Column(
-                  children: [
-                    const Icon(Icons.wifi_off_rounded,
-                        size: 40, color: Color(0xFFE07A5F)),
-                    const SizedBox(height: 12),
-                    Text('Scan could not be completed',
-                        style: theme.textTheme.titleMedium),
-                    const SizedBox(height: 8),
-                    Text(
-                      'The network scan timed out or failed, so we cannot confirm what is on your network. Tap "Rescan network" to try again, or add your devices manually below — the recommendation will still be accurate.',
-                      style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-        ],
-        if (refreshFailedRetained && !isScanning && devices.isNotEmpty) ...[
-          Semantics(
-            label:
-                'The scan could not be refreshed. Showing your last scan; devices may have joined or left since then. Tap Rescan network to try again.',
-            container: true,
-            child: ExcludeSemantics(
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFFBEB),
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: const Color(0xFFFDE68A)),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(Icons.warning_amber_rounded,
-                        size: 24, color: Color(0xFFD97706)),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Showing your last scan',
-                              style: theme.textTheme.titleSmall),
-                          const SizedBox(height: 4),
-                          Text(
-                            'The scan could not be refreshed, so we kept your last results. Devices may have joined or left your network since then. Tap "Rescan network" to try again.',
-                            style: theme.textTheme.bodySmall
-                                ?.copyWith(height: 1.5),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-        ],
-        if (devices.isEmpty && !isScanning && !scanFailed) ...[
-          Semantics(
-            label: platformSupportsScan
-                ? 'No devices detected. The scan finished but found nothing. Add your devices manually below.'
-                : 'Network scan not available on this device. Add your devices manually below.',
-            container: true,
-            child: ExcludeSemantics(
-              child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(22),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFF7F0),
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: const Color(0xFFF0E3D8)),
-              ),
-              child: Column(
-                children: [
-                  const Icon(Icons.wifi_find_rounded, size: 40, color: Color(0xFFE07A5F)),
-                  const SizedBox(height: 12),
-                  Text(
-                    platformSupportsScan ? 'No devices detected' : 'Network scan not available',
-                    style: theme.textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    platformSupportsScan
-                        ? 'The scan finished but found nothing. This can happen on networks with mDNS isolation. Tap "Add a device manually" below to list your devices — the recommendation will still be accurate.'
-                        : 'Automatic network scanning is not available on this device. Tap "Add a device manually" below to list your devices — the recommendation will still be accurate.',
-                    style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            ),
-            ),
-          ),
-          const SizedBox(height: 16),
-        ],
-        if (devices.isNotEmpty || isScanning) ...[
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFFFFF7F0), Color(0xFFF5E9DC)],
-              ),
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Scan confidence looks good', style: theme.textTheme.titleMedium),
-                const SizedBox(height: 8),
-                Text(
-                  '$highConfidence of ${devices.length} devices were recognized with high confidence, and $wiredCount appear to be on Ethernet.',
-                  style: theme.textTheme.bodyLarge?.copyWith(height: 1.45),
-                ),
-                const SizedBox(height: 18),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _MetricTile(
-                        label: 'Devices found',
-                        value: '${devices.length}',
-                        icon: Icons.router_rounded,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _MetricTile(
-                        label: 'High confidence',
-                        value: '$highConfidence',
-                        icon: Icons.verified_rounded,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 22),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              _FeatureChip(label: 'Grouped by device type'),
-              _FeatureChip(label: 'Connection hints included'),
-              _FeatureChip(label: 'Editable before scoring'),
-            ],
-          ),
-          const SizedBox(height: 24),
-          ...devices.map(
-            (device) => _DeviceInsightCard(
-              device: device,
-              onCategoryChanged: (category) => onCategoryChanged(device, category),
-            ),
-          ),
-        ],
-        // "Add manually" text link — macOS-native feel; FABs are mobile-native.
-        Builder(builder: (context) {
-          const addLabel = 'Add a device that the scan may have missed';
-          return Tooltip(
-            message: addLabel,
-            child: TextButton.icon(
-              onPressed: onAddDeviceManually,
-              icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
-              label: Semantics(
-                label: addLabel,
-                child: const Text('Add a device manually'),
-              ),
-            ),
-          );
-        }),
-        Builder(builder: (context) {
-          const rescanLabel = 'Run the network scan again';
-          return Tooltip(
-            message: rescanLabel,
-            child: TextButton.icon(
-              onPressed: isScanning ? null : onRescan,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: Semantics(
-                label: rescanLabel,
-                child: Text(isScanning ? 'Scanning...' : 'Rescan network'),
-              ),
-            ),
-          );
-        }),
-      ],
-    );
-  }
-}
-
-class _UsageStep extends StatelessWidget {
-  const _UsageStep({
-    required this.scenario,
-    required this.onHomeProfileChanged,
-    required this.onStreams4kChanged,
-    required this.onStreamsHdChanged,
-    required this.onVideoCallsChanged,
-    required this.onRemoteWorkersChanged,
-    required this.onOnlineGamersChanged,
-    required this.onSecurityCamerasChanged,
-    required this.onDownloadHabitChanged,
-    required this.onCloudBackupChanged,
-  });
-
-  final HouseholdScenario scenario;
-  final ValueChanged<HomeProfile> onHomeProfileChanged;
-  final ValueChanged<int> onStreams4kChanged;
-  final ValueChanged<int> onStreamsHdChanged;
-  final ValueChanged<int> onVideoCallsChanged;
-  final ValueChanged<int> onRemoteWorkersChanged;
-  final ValueChanged<int> onOnlineGamersChanged;
-  final ValueChanged<int> onSecurityCamerasChanged;
-  final ValueChanged<LargeDownloadHabit> onDownloadHabitChanged;
-  final ValueChanged<bool> onCloudBackupChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('How busy does your home get?', style: theme.textTheme.headlineSmall),
-        const SizedBox(height: 12),
-        Text(
-          'Tell us what tends to happen at the same time. Peak moments matter more than device count alone.',
-          style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
-        ),
-        const SizedBox(height: 24),
-        SpotlightCard(
-          title: 'Home rhythm',
-          subtitle: 'This helps us set a sensible baseline before we look at streaming, work, and upload-heavy habits.',
-          child: DropdownButtonFormField<HomeProfile>(
-            initialValue: scenario.homeProfile,
-            decoration: const InputDecoration(labelText: 'Home size'),
-            items: HomeProfile.values
-                .map(
-                  (profile) => DropdownMenuItem(
-                    value: profile,
-                    child: Text(profile.name),
-                  ),
-                )
-                .toList(),
-            onChanged: (value) {
-              if (value != null) {
-                onHomeProfileChanged(value);
-              }
-            },
-          ),
-        ),
-        const SizedBox(height: 16),
-        _QuestionCounter(
-          label: '4K streams at the same time',
-          helper: 'Think Netflix, Apple TV+, or sports in ultra HD.',
-          value: scenario.simultaneous4kStreams,
-          onChanged: onStreams4kChanged,
-        ),
-        _QuestionCounter(
-          label: 'HD streams at the same time',
-          helper: 'For TVs or tablets that are not usually streaming in 4K.',
-          value: scenario.simultaneousHdStreams,
-          onChanged: onStreamsHdChanged,
-        ),
-        _QuestionCounter(
-          label: 'Live video calls',
-          helper: 'Zoom, FaceTime, Teams, and similar apps.',
-          value: scenario.simultaneousVideoCalls,
-          onChanged: onVideoCallsChanged,
-        ),
-        _QuestionCounter(
-          label: 'People working from home',
-          helper: 'Includes work calls, cloud apps, and large file sync.',
-          value: scenario.remoteWorkers,
-          onChanged: onRemoteWorkersChanged,
-        ),
-        _QuestionCounter(
-          label: 'Online gamers',
-          helper: 'Gaming does not use huge bandwidth, but it benefits from headroom.',
-          value: scenario.onlineGamers,
-          onChanged: onOnlineGamersChanged,
-        ),
-        _QuestionCounter(
-          label: 'Security cameras uploading video',
-          helper: 'Cameras affect upload more than download.',
-          value: scenario.securityCameraCount,
-          onChanged: onSecurityCamerasChanged,
-        ),
-        const SizedBox(height: 12),
-        SpotlightCard(
-          title: 'Extra headroom',
-          subtitle: 'These are the habits that often make households feel slower than expected even when browsing is fine.',
-          child: Column(
-            children: [
-              DropdownButtonFormField<LargeDownloadHabit>(
-                initialValue: scenario.largeDownloadHabit,
-                decoration: const InputDecoration(labelText: 'How often do you download big files?'),
-                items: LargeDownloadHabit.values
-                    .map(
-                      (habit) => DropdownMenuItem(
-                        value: habit,
-                        child: Text(habit.label),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (value) {
-                  if (value != null) {
-                    onDownloadHabitChanged(value);
-                  }
-                },
-              ),
-              const SizedBox(height: 8),
-              // Transparent Material so the tile's ink splash paints above
-              // the SpotlightCard's decorated background (debug assertion).
-              Material(
-                type: MaterialType.transparency,
-                child: SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Cloud backup or always-on sync'),
-                  subtitle: const Text('Turn this on for photo backup, NAS sync, or creator-style upload workflows.'),
-                  value: scenario.cloudBackupEnabled,
-                  onChanged: onCloudBackupChanged,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-class _AmbientGlow extends StatelessWidget {
-  const _AmbientGlow({required this.color, required this.size});
-
-  final Color color;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: RadialGradient(
-            colors: [color.withValues(alpha: 0.55), color.withValues(alpha: 0)],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ProgressHeader extends StatelessWidget {
-  const _ProgressHeader({required this.stepIndex});
-
-  final int stepIndex;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      label: 'Step ${stepIndex + 1} of 4',
-      container: true,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ExcludeSemantics(
-            child: Text('Step ${stepIndex + 1} of 4', style: Theme.of(context).textTheme.labelLarge),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: List.generate(
-              4,
-              (index) => Expanded(
-                child: Container(
-                  margin: EdgeInsets.only(right: index == 3 ? 0 : 10),
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: index <= stepIndex ? const Color(0xFFE07A5F) : const Color(0xFFEFE4D7),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _MetricTile extends StatelessWidget {
-  const _MetricTile({
-    required this.label,
-    required this.value,
-    required this.icon,
-  });
-
-  final String label;
-  final String value;
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Semantics(
-      label: '$label: $value',
-      container: true,
-      child: ExcludeSemantics(
-        child: Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(24),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(icon, color: const Color(0xFFE07A5F)),
-              const SizedBox(height: 12),
-              Text(label, style: theme.textTheme.bodyMedium),
-              const SizedBox(height: 4),
-              Text(value, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-
-class _DeviceInsightCard extends StatelessWidget {
-  const _DeviceInsightCard({
-    required this.device,
-    required this.onCategoryChanged,
-  });
-
-  final DetectedDevice device;
-  final ValueChanged<DeviceCategory> onCategoryChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Semantics(
-      label: '${device.displayName}, ${device.category.label}, ${device.connection.label}, ${_confidenceCopy(device.confidence)}',
-      container: true,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 16),
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          color: const Color(0xFFFFFBF8),
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: const Color(0xFFF0E3D8)),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x0A000000),
-              blurRadius: 12,
-              offset: Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                _CategoryIcon(category: device.category, large: true),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(device.displayName, style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 4),
-                      Text(_deviceNarrative(device), style: theme.textTheme.bodyMedium?.copyWith(height: 1.4)),
-                    ],
-                  ),
-                ),
-                _ConfidenceBadge(confidence: device.confidence),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                _MiniInfoPill(icon: Icons.wifi_rounded, label: device.connection.label),
-                _MiniInfoPill(icon: Icons.category_rounded, label: device.category.label),
-                _MiniInfoPill(icon: Icons.insights_rounded, label: _confidenceCopy(device.confidence)),
-              ],
-            ),
-            const SizedBox(height: 16),
-            DropdownButtonFormField<DeviceCategory>(
-              initialValue: device.category,
-              decoration: const InputDecoration(labelText: 'Looks more like'),
-              items: DeviceCategory.values
-                  .map(
-                    (category) => DropdownMenuItem(
-                      value: category,
-                      child: Text(category.label),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (value) {
-                if (value != null) {
-                  onCategoryChanged(value);
-                }
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ConfidenceBadge extends StatelessWidget {
-  const _ConfidenceBadge({required this.confidence});
-
-  final ConfidenceScore confidence;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = switch (confidence) {
-      ConfidenceScore.high => const Color(0xFF3FA56A),
-      ConfidenceScore.medium => const Color(0xFFE09A3E),
-      ConfidenceScore.low => const Color(0xFFC26A5A),
-    };
-
-    return Semantics(
-      label: 'Confidence: ${confidence.name}',
-      container: true,
-      child: ExcludeSemantics(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.12),
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(
-            confidence.name,
-            style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                  color: color,
-                  fontWeight: FontWeight.w700,
-                ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MiniInfoPill extends StatelessWidget {
-  const _MiniInfoPill({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: const Color(0xFFE07A5F)),
-          const SizedBox(width: 8),
-          Text(label),
-        ],
-      ),
-    );
-  }
-}
-
-String _confidenceCopy(ConfidenceScore confidence) {
-  return switch (confidence) {
-    ConfidenceScore.high => 'Strong match',
-    ConfidenceScore.medium => 'Likely match',
-    ConfidenceScore.low => 'Needs review',
-  };
-}
-
-String _deviceNarrative(DetectedDevice device) {
-  final categoryText = switch (device.category) {
-    DeviceCategory.tv => 'This looks like a streaming or TV device.',
-    DeviceCategory.phone => 'This looks like a phone that joins over Wi-Fi.',
-    DeviceCategory.tablet => 'This appears to be a tablet-style device.',
-    DeviceCategory.laptop => 'This appears to be a laptop or desktop computer.',
-    DeviceCategory.console => 'This resembles a gaming console.',
-    DeviceCategory.camera => 'This looks like a camera that may add upload traffic.',
-    DeviceCategory.smartHome => 'This appears to be a smart home accessory or speaker.',
-    DeviceCategory.nas => 'This appears to be a NAS or network storage device.',
-    DeviceCategory.unknown => 'We found something on the network but could not confidently classify it.',
-  };
-  return '$categoryText ${_confidenceCopy(device.confidence)} based on the scan.';
-}
-
-class _FeatureChip extends StatelessWidget {
-  const _FeatureChip({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      label: label,
-      container: true,
-      child: ExcludeSemantics(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(999),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x0F000000),
-                blurRadius: 14,
-                offset: Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Text(label),
-        ),
-      ),
-    );
-  }
-}
-
-class _QuestionCounter extends StatelessWidget {
-  const _QuestionCounter({
-    required this.label,
-    required this.helper,
-    required this.value,
-    required this.onChanged,
-  });
-
-  final String label;
-  final String helper;
-  final int value;
-  final ValueChanged<int> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Semantics(
-      label: '$label: $value. $helper',
-      container: true,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 14),
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          color: const Color(0xFFFFFBF8),
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: const Color(0xFFF0E3D8)),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: ExcludeSemantics(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(label, style: theme.textTheme.titleMedium),
-                    const SizedBox(height: 4),
-                    Text(helper, style: theme.textTheme.bodyMedium?.copyWith(height: 1.45)),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(width: 16),
-            _CounterButton(
-              icon: Icons.remove_rounded,
-              onPressed: value == 0 ? null : () => onChanged(value - 1),
-              semanticsLabel: 'Decrease $label',
-            ),
-            ExcludeSemantics(
-              child: SizedBox(
-                width: 44,
-                child: Center(
-                  child: Text('$value', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-                ),
-              ),
-            ),
-            _CounterButton(
-              icon: Icons.add_rounded,
-              onPressed: () => onChanged(value + 1),
-              semanticsLabel: 'Increase $label',
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CounterButton extends StatelessWidget {
-  const _CounterButton({required this.icon, this.onPressed, this.semanticsLabel});
-
-  final IconData icon;
-  final VoidCallback? onPressed;
-  final String? semanticsLabel;
-
-  @override
-  Widget build(BuildContext context) {
-    final disabled = onPressed == null;
-    return Semantics(
-      label: semanticsLabel,
-      button: true,
-      enabled: onPressed != null,
-      child: InkWell(
-        onTap: onPressed,
-        borderRadius: BorderRadius.circular(16),
-        child: Ink(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: disabled ? const Color(0xFFF2E6D9) : const Color(0xFFF3E7D8),
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Icon(icon, color: disabled ? const Color(0xFFB9A99B) : const Color(0xFFE07A5F)),
-        ),
-      ),
-    );
-  }
-}
-
-class _CategoryIcon extends StatelessWidget {
-  const _CategoryIcon({required this.category, this.large = false});
-
-  final DeviceCategory category;
-  final bool large;
-
-  @override
-  Widget build(BuildContext context) {
-    final icon = switch (category) {
-      DeviceCategory.tv => Icons.tv_rounded,
-      DeviceCategory.phone => Icons.smartphone_rounded,
-      DeviceCategory.tablet => Icons.tablet_mac_rounded,
-      DeviceCategory.laptop => Icons.laptop_mac_rounded,
-      DeviceCategory.console => Icons.sports_esports_rounded,
-      DeviceCategory.camera => Icons.videocam_rounded,
-      DeviceCategory.smartHome => Icons.lightbulb_outline_rounded,
-      DeviceCategory.nas => Icons.storage_rounded,
-      DeviceCategory.unknown => Icons.device_unknown_rounded,
-    };
-
-    final size = large ? 52.0 : 42.0;
-    final radius = large ? 18.0 : 14.0;
-
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: const Color(0xFFF3E7D8),
-        borderRadius: BorderRadius.circular(radius),
-      ),
-      child: Icon(icon, color: const Color(0xFFE07A5F), size: large ? 26 : 22),
     );
   }
 }

@@ -4,7 +4,49 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:streamsize_core/streamsize_core.dart';
 
-String buildShareText(PlanRecommendation recommendation, HouseholdScenario scenario) {
+/// Formats a dollar amount without trailing ".0" for whole dollars.
+String _money(double value) =>
+    value == value.roundToDouble() ? value.toStringAsFixed(0) : value.toStringAsFixed(2);
+
+/// One-line savings summary for share/export surfaces, or null when the
+/// user did not answer the optional current-plan question.
+String? savingsSummaryLine(SavingsEstimate? savings) {
+  if (savings == null) return null;
+  if (savings.measuredUploadShortfall) {
+    return 'Your speed test measured an upload speed below what your household needs - '
+        'upload is worth fixing regardless of your download tier.';
+  }
+  if (savings.isOverpaying) {
+    return 'Estimated savings by downsizing from ${savings.currentDownloadMbps} Mbps to '
+        '${savings.recommendedDownloadMbps} Mbps: ~\$${_money(savings.estimatedMonthlySavings)}/mo '
+        '(~\$${_money(savings.estimatedAnnualSavings)}/yr) - estimate based on typical ISP tier '
+        'pricing and upload pairing; confirm the cheaper plan\'s upload speed before switching.';
+  }
+  if (savings.downgradeBlockedByUpload) {
+    return 'Your ${savings.currentDownloadMbps} Mbps plan may cost more than your household needs, '
+        'but cheaper tiers often pair with lower upload speeds than your home uses - '
+        'verify the upload speed of any cheaper plan before switching.';
+  }
+  if (savings.isAboveRecommendedTier && savings.currentMonthlyPrice == null) {
+    return 'Your ${savings.currentDownloadMbps} Mbps plan is above the ~${savings.recommendedDownloadMbps} Mbps '
+        'tier that fits your household - a smaller plan would likely cost less.';
+  }
+  if (savings.needsUpgrade) {
+    return 'Your current ${savings.currentDownloadMbps} Mbps plan may be undersized: '
+        'about ${savings.recommendedDownloadMbps} Mbps fits your household.';
+  }
+  if (savings.matchedTierUploadUnverified) {
+    return 'Your current ${savings.currentDownloadMbps} Mbps plan matches the recommended download tier, '
+        'but confirm its upload speed covers your household\'s upload needs (cameras, calls, backups).';
+  }
+  return 'Your current ${savings.currentDownloadMbps} Mbps plan looks right-sized for your household.';
+}
+
+String buildShareText(
+  PlanRecommendation recommendation,
+  HouseholdScenario scenario, {
+  SavingsEstimate? savings,
+}) {
   final buffer = StringBuffer()
     ..writeln('Recommended plan: ${recommendation.planLabel}')
     ..writeln()
@@ -15,6 +57,13 @@ String buildShareText(PlanRecommendation recommendation, HouseholdScenario scena
     ..writeln('  • ${scenario.simultaneousHdStreams} simultaneous HD stream(s)')
     ..writeln('  • ${scenario.devices.length} device(s) considered')
     ..writeln('  • ${scenario.cloudBackupEnabled ? 'Cloud backup headroom included' : 'No cloud backup'}');
+
+  final savingsLine = savingsSummaryLine(savings);
+  if (savingsLine != null) {
+    buffer
+      ..writeln()
+      ..writeln(savingsLine);
+  }
 
   if (recommendation.reasons.isNotEmpty) {
     buffer.writeln();
@@ -32,8 +81,9 @@ String buildShareText(PlanRecommendation recommendation, HouseholdScenario scena
 
 Future<Uint8List> generateResultPdf(
   PlanRecommendation recommendation,
-  HouseholdScenario scenario,
-) {
+  HouseholdScenario scenario, {
+  SavingsEstimate? savings,
+}) async {
   final pdf = pw.Document();
 
   pdf.addPage(
@@ -57,6 +107,17 @@ Future<Uint8List> generateResultPdf(
         ),
         pw.SizedBox(height: 8),
         pw.Text(recommendation.summary),
+        if (savingsSummaryLine(savings) != null) ...[
+          pw.SizedBox(height: 12),
+          pw.Container(
+            padding: const pw.EdgeInsets.all(10),
+            decoration: pw.BoxDecoration(
+              color: PdfColors.grey100,
+              borderRadius: pw.BorderRadius.circular(6),
+            ),
+            child: pw.Text(savingsSummaryLine(savings)!),
+          ),
+        ],
         pw.SizedBox(height: 16),
         pw.Text('Why this plan:', style: pw.Theme.of(context).defaultTextStyle.copyWith(fontWeight: pw.FontWeight.bold)),
         pw.SizedBox(height: 8),

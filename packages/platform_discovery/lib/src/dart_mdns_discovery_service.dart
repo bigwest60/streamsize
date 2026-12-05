@@ -17,13 +17,21 @@ import 'discovery_service.dart';
 /// with medium confidence — the same safe default the macOS plugin uses
 /// when the `model=` TXT key is absent.
 class DartMDNSDiscoveryService implements DiscoveryService {
-  /// Service types to scan, matching the macOS Swift plugin.
-  static const _serviceTypes = [
+  /// Service types to scan, matching the macOS Swift plugin. Public so
+  /// tests can assert the scan list stays in sync with the classifier's
+  /// recognized types.
+  static const serviceTypes = [
     '_airplay._tcp',
     '_googlecast._tcp',
     '_hap._tcp',
     '_raop._tcp',
     '_smb._tcp',
+    '_rokus._tcp',
+    '_sonos._tcp',
+    '_ipp._tcp',
+    '_printer._tcp',
+    '_pdl-datastream._tcp',
+    '_uscan._tcp',
   ];
 
   /// Per-lookup timeout for each mDNS service-type query.
@@ -58,12 +66,12 @@ class DartMDNSDiscoveryService implements DiscoveryService {
       final List<String> serviceNames = [];
       final subscriptions = <StreamSubscription<PtrResourceRecord>>[];
       final completer = Completer<void>();
-      var pending = _serviceTypes.length;
+      var pending = serviceTypes.length;
       var lookupErrors = 0;
       var completedNormally = false;
 
       // Run all service-type lookups concurrently.
-      for (final serviceType in _serviceTypes) {
+      for (final serviceType in serviceTypes) {
         final sub = client
             .lookup<PtrResourceRecord>(
               ResourceRecordQuery.serverPointer('$serviceType.local'),
@@ -108,7 +116,10 @@ class DartMDNSDiscoveryService implements DiscoveryService {
       await Future.wait(subscriptions.map((sub) => sub.cancel()));
 
       return DiscoveryResult(
-        devices: serviceNames.map(classifyDevice).toList(),
+        // Deduplicate: one physical device can advertise several service
+        // types (e.g. a printer on _ipp and _printer) and must be counted
+        // once, not once per service type.
+        devices: deduplicateDevices(serviceNames.map(classifyDevice)),
         platformSupportsScan: true,
         // The result is authoritative only when every lookup completed
         // without error and within the deadline; otherwise the device list

@@ -1,6 +1,13 @@
+import 'package:flutter/foundation.dart';
 import 'package:streamsize_core/streamsize_core.dart';
+
 import 'discovery_service.dart';
 
+/// Deterministic sample device list used by widget tests and demo runs.
+///
+/// Marked [visibleForTesting] so it can never be wired into a production
+/// scan path by accident: real scans go through [MDNSDiscoveryService].
+@visibleForTesting
 class MockDiscoveryService implements DiscoveryService {
   const MockDiscoveryService();
 

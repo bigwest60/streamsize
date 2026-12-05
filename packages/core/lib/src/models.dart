@@ -7,6 +7,7 @@ enum DeviceCategory {
   camera('Security camera'),
   smartHome('Smart home / IoT'),
   nas('NAS / storage'),
+  printer('Printer'),
   unknown('Unknown');
 
   const DeviceCategory(this.label);
@@ -30,6 +31,8 @@ enum DeviceCategory {
         return const DeviceBandwidthProfile(minMbps: 1, typicalMbps: 2, maxMbps: 10);
       case DeviceCategory.nas:
         return const DeviceBandwidthProfile(minMbps: 5, typicalMbps: 10, maxMbps: 50);
+      case DeviceCategory.printer:
+        return const DeviceBandwidthProfile(minMbps: 1, typicalMbps: 2, maxMbps: 5);
       case DeviceCategory.unknown:
         return const DeviceBandwidthProfile(minMbps: 1, typicalMbps: 3, maxMbps: 10);
     }
@@ -177,4 +180,102 @@ class PlanRecommendation {
   final String summary;
   final List<String> reasons;
   final ConfidenceScore confidence;
+}
+
+/// The internet plan the user says they currently pay for.
+///
+/// Optional input: when provided together with a monthly price, the engine
+/// can estimate how much money the household would save (or need) to move
+/// to the recommended tier.
+class CurrentPlan {
+  const CurrentPlan({
+    required this.downloadMbps,
+    this.monthlyPrice,
+  });
+
+  /// Advertised download speed of the current plan (Mbps).
+  final int downloadMbps;
+
+  /// Monthly price the user pays (whole dollars or cents, user-entered).
+  ///
+  /// Optional: the tier-sizing comparison (undersized / right-sized /
+  /// above-recommended) works without it; only the monetary savings estimate
+  /// requires a price.
+  final double? monthlyPrice;
+}
+
+/// Estimated financial impact of moving from the user's current plan to the
+/// recommended tier.
+///
+/// Savings are estimated from [BandwidthAssumptions
+/// .typicalMonthlyPriceDeltaPerTierStep] — a rough typical US ISP price
+/// delta per tier step — so they are an estimate, never a quote. The
+/// estimate is also capped at the user's current monthly price.
+class SavingsEstimate {
+  const SavingsEstimate({
+    required this.recommendedDownloadMbps,
+    required this.currentDownloadMbps,
+    this.currentMonthlyPrice,
+    required this.estimatedMonthlySavings,
+    this.downgradeBlockedByUpload = false,
+    this.needsUpgrade = false,
+    this.matchedTierUploadUnverified = false,
+    this.measuredUploadShortfall = false,
+    this.isAboveRecommendedTier = false,
+  });
+
+  final int recommendedDownloadMbps;
+  final int currentDownloadMbps;
+
+  /// The user's current monthly price, or null when they answered the
+  /// current-plan question with a speed only. The monetary savings estimate
+  /// is suppressed when this is null.
+  final double? currentMonthlyPrice;
+
+  /// Estimated monthly saving from downsizing. Zero when the current plan
+  /// already matches or undershoots the recommendation.
+  final double estimatedMonthlySavings;
+
+  /// True when the current plan is above the recommended tier (so a
+  /// downgrade would likely cost less) but the cheaper tier's *assumed*
+  /// upload capacity does not cover the household's upload demand. In that
+  /// case no saving is claimed: the user should verify a cheaper plan's
+  /// upload speed before switching.
+  final bool downgradeBlockedByUpload;
+
+  /// True when the current plan's speed falls below the household's
+  /// *modeled* download demand (pre-tier). Judged against actual demand,
+  /// not the rounded-up purchasable tier, so a 200 Mbps plan that covers a
+  /// 155 Mbps peak is not flagged just because the tier is 300. A
+  /// near-equivalence tolerance keeps a 940 Mbps plan from being flagged
+  /// against the 1000 Mbps tier.
+  final bool needsUpgrade;
+
+  /// True when the current plan matches the recommended download tier but
+  /// the household declares upload drivers (cameras, calls, backups, NAS,
+  /// remote work) and no measured upload speed establishes adequacy. An
+  /// assumed tier pairing is not proof of upload capacity, so the plan
+  /// cannot be declared fully right-sized without this caveat.
+  final bool matchedTierUploadUnverified;
+
+  /// True when the current plan sits above the recommended tier (a downgrade
+  /// is possible) *and* a speed test measured an upload speed below the
+  /// household's modeled upload demand. In that case the savings claim is
+  /// withheld: the connection already fails its upload requirement, so
+  /// "downsize and save" would be misleading. The UI surfaces an upload
+  /// warning instead.
+  final bool measuredUploadShortfall;
+
+  /// True when the current plan sits above the recommended download tier on
+  /// the ladder (a cheaper tier would fit). This is the raw tier signal,
+  /// independent of price and upload gating: it lets the UI tell a user who
+  /// omitted their price that they are on a larger plan than they need,
+  /// even though no dollar savings can be estimated.
+  final bool isAboveRecommendedTier;
+
+  double get estimatedAnnualSavings => estimatedMonthlySavings * 12;
+
+  /// True when the recommended tier is slower (and cheaper) than the
+  /// current plan.
+  bool get isOverpaying => estimatedMonthlySavings > 0;
 }
