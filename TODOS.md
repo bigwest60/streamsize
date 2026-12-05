@@ -37,6 +37,37 @@ moves to a different network.
 
 ---
 
+## Distinguish networks that share a subnet (platform SSID identity)
+
+**What:** Replace the /24-subnet cache key with a network identity that
+distinguishes two networks sharing the same subnet (e.g. a home network and
+a coffee shop both on `192.168.1.0/24`). Today the key is the sorted set of
+/24 subnets, which is stable across DHCP changes but cannot tell apart
+different networks on the same subnet.
+
+**Why:** Cached devices are restored immediately on launch when the key
+matches. If the user moves between two same-subnet networks, the previous
+network's devices can be displayed (and retained if the fresh scan fails),
+producing a recommendation for the wrong household.
+
+**Pros:** Removes the last known cache-attribution gap; makes the
+persistence feature safe on shared-subnet networks.
+
+**Cons:** Requires a platform channel for SSID/BSSID (macOS CoreWLAN,
+Windows WLAN API, Linux NetworkManager/dbus) — native code on three
+platforms, well beyond a pure-Dart change.
+
+**Context:** Documented limitation in `scan_cache_service.dart`
+(`currentNetworkKey`). Mitigations already in place: cached results are
+replaced by the fresh scan within seconds, the cache has a 7-day TTL,
+failed scans never persist, and retained devices are revalidated against
+the current network on every failed rescan.
+
+**Priority:** P3 (risk window is small; needs product sign-off on native
+permissions for SSID access)
+
+---
+
 ## Extract _ResultsStep widget from main.dart
 
 **What:** Move the results screen implementation from `main.dart` into a dedicated
