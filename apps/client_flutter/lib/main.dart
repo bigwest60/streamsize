@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:streamsize_core/streamsize_core.dart';
 import 'package:streamsize_platform_discovery/streamsize_platform_discovery.dart';
 import 'services/export_service.dart';
+import 'services/plan_preference_service.dart';
 import 'services/scan_cache_service.dart';
 import 'services/speed_test_service.dart';
 import 'widgets/add_device_modal.dart';
@@ -65,10 +66,18 @@ class StreamsizeApp extends StatelessWidget {
 }
 
 class RecommendationFlowPage extends StatefulWidget {
-  const RecommendationFlowPage({super.key, this.discovery});
+  const RecommendationFlowPage({
+    super.key,
+    this.discovery,
+    this.planPreference,
+  });
 
   /// Injectable discovery service — leave null for production (uses MDNSDiscoveryService).
   final DiscoveryService? discovery;
+
+  /// Injectable current-plan preference store — leave null for production
+  /// (uses PlanPreferenceService backed by the app support directory).
+  final PlanPreferenceService? planPreference;
 
   @override
   State<RecommendationFlowPage> createState() => _RecommendationFlowPageState();
@@ -78,6 +87,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   final _engine = RecommendationEngine();
   final _speedTest = SpeedTestService();
   final _scanCache = ScanCacheService();
+  late final PlanPreferenceService _planPrefs;
   late final DiscoveryService _discovery;
   late HouseholdScenario _scenario;
   List<DetectedDevice> _devices = [];
@@ -85,8 +95,20 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
 
   /// Optional user-reported current plan: advertised tier (Mbps) and monthly
   /// price. When both are set, the results screen shows a savings estimate.
+  /// Restored from [PlanPreferenceService] on launch and re-saved on every
+  /// edit so the answer survives restarts.
   int? _currentTierMbps;
   double? _currentMonthlyPrice;
+
+  /// True once the user edits the plan this session. A slow persisted-plan
+  /// load must not clobber a newer in-memory choice (mirrors the
+  /// putIfAbsent guard on category overrides).
+  bool _planUserEdited = false;
+
+  /// True until the persisted-plan restore settles. The plan card stays hidden
+  /// while loading so a late restore can't desync its controls and an early
+  /// edit can't persist a half-restored snapshot over the saved one.
+  bool _planLoading = true;
 
   /// User category corrections keyed by device display name, persisted so
   /// they survive restarts (see TODOS.md: scan results persistence).
@@ -155,6 +177,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   void initState() {
     super.initState();
     _discovery = widget.discovery ?? MDNSDiscoveryService();
+    _planPrefs = widget.planPreference ?? PlanPreferenceService();
     _scenario = _defaultScenario();
     // Kick off the cache read and a fresh discovery concurrently under the
     // same scan generation. The cache (when it matches the current network)
@@ -163,6 +186,9 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     _overridesLoaded = _loadOverrides();
     unawaited(_loadCachedScan());
     unawaited(_discoverDevices());
+    // Restore the persisted current-plan answer. Non-fatal: when storage is
+    // unavailable the plan simply starts empty.
+    unawaited(_loadPlan());
   }
 
   /// Loads persisted category corrections. Corrections the user made while
@@ -185,6 +211,57 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _devices = _devices.map(_applyOverride).toList();
       _scenario = _scenario.copyWith(devices: _allDevices);
     });
+  }
+
+  /// Restores the persisted current-plan answer so return visits pre-fill the
+  /// optional plan question instead of starting blank. Non-fatal: a missing,
+  /// corrupt, or unreadable store just leaves the plan empty. The plan card is
+  /// hidden until this settles (see [_planLoading]), so the restore always
+  /// lands before the controls exist; the [_planUserEdited] guard is a
+  /// belt-and-braces backstop should that ordering ever change.
+  Future<void> _loadPlan() async {
+    final plan = await _planPrefs.loadPlan();
+    if (!mounted) return;
+    setState(() {
+      _planLoading = false;
+      if (plan != null && !_planUserEdited) {
+        _currentTierMbps = _supportedPlanTier(plan.downloadMbps);
+        _currentMonthlyPrice = plan.monthlyPrice;
+      }
+    });
+  }
+
+  /// Returns [tier] only when the current-plan dropdown actually offers it.
+  /// A corrupted value — or one orphaned by a future change to
+  /// kCurrentPlanTierOptions — is treated as "Not sure / skip" (null): the
+  /// dropdown asserts when its initialValue matches no item, which would stop
+  /// the usage step from rendering, and the savings math should never see a
+  /// tier the user cannot actually select.
+  int? _supportedPlanTier(int? tier) {
+    if (tier == null) return null;
+    return kCurrentPlanTierOptions.contains(tier) ? tier : null;
+  }
+
+  /// Persists the current in-memory plan answer. Called on every tier/price
+  /// edit; the service serializes and commits writes atomically, and failures
+  /// are non-fatal.
+  void _persistCurrentPlan() {
+    unawaited(_planPrefs.savePlan(SavedPlan(
+      downloadMbps: _currentTierMbps,
+      monthlyPrice: _currentMonthlyPrice,
+    )));
+  }
+
+  void _onCurrentTierChanged(int? value) {
+    _planUserEdited = true;
+    setState(() => _currentTierMbps = value);
+    _persistCurrentPlan();
+  }
+
+  void _onCurrentPriceChanged(double? value) {
+    _planUserEdited = true;
+    setState(() => _currentMonthlyPrice = value);
+    _persistCurrentPlan();
   }
 
   /// Restore persisted state: category corrections are network-independent
@@ -417,8 +494,9 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
       _refreshFailedRetained = false;
       _scanGeneration++;
       _scenario = _defaultScenario();
-      _currentTierMbps = null;
-      _currentMonthlyPrice = null;
+      // The current-plan answer is deliberately NOT cleared here: it is a
+      // durable preference (like the category overrides), not assessment
+      // state, so "Start over" keeps it and the persisted copy stays in sync.
     });
     _discoverDevices();
   }
@@ -633,8 +711,9 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
         }),
         currentTierMbps: _currentTierMbps,
         currentMonthlyPrice: _currentMonthlyPrice,
-        onCurrentTierChanged: (value) => setState(() => _currentTierMbps = value),
-        onCurrentPriceChanged: (value) => setState(() => _currentMonthlyPrice = value),
+        planLoading: _planLoading,
+        onCurrentTierChanged: _onCurrentTierChanged,
+        onCurrentPriceChanged: _onCurrentPriceChanged,
       ),
       ResultsStep(
         recommendation: recommendation,

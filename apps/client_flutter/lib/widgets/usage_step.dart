@@ -20,6 +20,7 @@ class UsageStep extends StatelessWidget {
     required this.onCloudBackupChanged,
     required this.currentTierMbps,
     required this.currentMonthlyPrice,
+    this.planLoading = false,
     required this.onCurrentTierChanged,
     required this.onCurrentPriceChanged,
   });
@@ -41,6 +42,13 @@ class UsageStep extends StatelessWidget {
 
   /// Monthly price the user pays, or null when unknown.
   final double? currentMonthlyPrice;
+
+  /// True while the persisted-plan restore is in flight. The plan card is
+  /// hidden until it settles: its price controller and tier dropdown
+  /// initialize once, so rendering them before a late restore lands would show
+  /// a blank form over restored results, and an edit made mid-load would
+  /// persist a half-restored snapshot over the saved one.
+  final bool planLoading;
   final ValueChanged<int?> onCurrentTierChanged;
   final ValueChanged<double?> onCurrentPriceChanged;
 
@@ -154,13 +162,18 @@ class UsageStep extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: 16),
-        CurrentPlanCard(
-          currentTierMbps: currentTierMbps,
-          currentMonthlyPrice: currentMonthlyPrice,
-          onTierChanged: onCurrentTierChanged,
-          onPriceChanged: onCurrentPriceChanged,
-        ),
+        // Hidden until the persisted-plan restore settles (see planLoading):
+        // the card's controls initialize once, so a late restore would
+        // otherwise desync them and an early edit would clobber the snapshot.
+        if (!planLoading) ...[
+          const SizedBox(height: 16),
+          CurrentPlanCard(
+            currentTierMbps: currentTierMbps,
+            currentMonthlyPrice: currentMonthlyPrice,
+            onTierChanged: onCurrentTierChanged,
+            onPriceChanged: onCurrentPriceChanged,
+          ),
+        ],
       ],
     );
   }
