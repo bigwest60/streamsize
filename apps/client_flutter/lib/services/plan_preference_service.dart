@@ -9,9 +9,11 @@ import 'package:path_provider/path_provider.dart';
 /// download tier (Mbps) the user subscribes to and the monthly price they pay.
 ///
 /// Both fields are nullable because the plan question is optional — a user may
-/// give a tier without a price, a price without a tier, or skip entirely. A
-/// snapshot with no tier carries no usable plan (the core [CurrentPlan] model
-/// requires a tier), so [SavedPlan.fromJson] treats it as "nothing saved".
+/// give a tier without a price, a price without a tier, or skip entirely. Both
+/// are independently restorable: a price-only snapshot is preserved (it simply
+/// cannot produce a savings estimate until a tier is known), so
+/// [SavedPlan.fromJson] only treats a snapshot as "nothing saved" when it
+/// carries neither field.
 class SavedPlan {
   const SavedPlan({this.downloadMbps, this.monthlyPrice});
 
@@ -27,8 +29,11 @@ class SavedPlan {
   static SavedPlan? fromJson(Map<String, dynamic> json) {
     try {
       final tier = (json['downloadMbps'] as num?)?.toInt();
-      if (tier == null) return null;
       final price = (json['monthlyPrice'] as num?)?.toDouble();
+      // Both fields are independently optional: a price-only snapshot is still
+      // a valid answer worth restoring. Only a snapshot carrying neither field
+      // is "nothing saved".
+      if (tier == null && price == null) return null;
       return SavedPlan(downloadMbps: tier, monthlyPrice: price);
     } catch (_) {
       return null;
@@ -65,7 +70,8 @@ class PlanPreferenceService {
   }
 
   /// Loads the persisted plan. Returns null when nothing was saved, the file
-  /// is corrupt, the snapshot has no tier, or storage is unavailable.
+  /// is corrupt, the snapshot carries neither a tier nor a price, or storage
+  /// is unavailable.
   Future<SavedPlan?> loadPlan() async {
     try {
       final file = await _planFile();

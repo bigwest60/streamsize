@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:streamsize_client/main.dart';
@@ -31,6 +33,22 @@ class _FakePlanPreference extends PlanPreferenceService {
   }
 }
 
+/// A [PlanPreferenceService] whose load stays pending until the test completes
+/// [completer], so a restore can be observed landing *after* the usage step is
+/// already on screen — the race the plan card's loading gate exists to prevent.
+class _DelayedPlanPreference extends PlanPreferenceService {
+  _DelayedPlanPreference(this._completer);
+
+  final Completer<SavedPlan?> _completer;
+  final saved = <SavedPlan>[];
+
+  @override
+  Future<SavedPlan?> loadPlan() => _completer.future;
+
+  @override
+  Future<void> savePlan(SavedPlan plan) async => saved.add(plan);
+}
+
 /// The current-plan tier dropdown's selected-item text, scoped to the dropdown
 /// so it does not also match the intro panel's "N Mbps" metric — which shows
 /// the *recommendation* (300 Mbps for the default scenario) and would collide
@@ -43,7 +61,7 @@ Finder _tierDropdownText(String text) => find.descendant(
 void main() {
   Future<void> pumpFlow(
     WidgetTester tester,
-    _FakePlanPreference planService,
+    PlanPreferenceService planService,
   ) async {
     await tester.binding.setSurfaceSize(const Size(1400, 2400));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -109,6 +127,37 @@ void main() {
     // Navigate back to the usage step; the plan is still filled in.
     await tapInViewport(tester, find.text('Continue')); // -> devices
     await tapInViewport(tester, find.text('Continue')); // -> usage
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller?.text,
+      '70',
+    );
+    expect(_tierDropdownText('300 Mbps'), findsOneWidget);
+  });
+
+  testWidgets('plan card waits for a slow restore before it can be edited',
+      (tester) async {
+    final completer = Completer<SavedPlan?>();
+    final planService = _DelayedPlanPreference(completer);
+    await pumpFlow(tester, planService);
+
+    // Reach the usage step while the restore is still in flight.
+    await tapInViewport(tester, find.text('Continue')); // -> devices
+    await tapInViewport(tester, find.text('Continue')); // -> usage
+    expect(find.text('How busy does your home get?'), findsOneWidget);
+
+    // The plan card is hidden until the restore settles: there is nothing to
+    // desync, and no way for an early edit to persist a half-restored
+    // snapshot over the saved one.
+    expect(find.byType(TextField), findsNothing);
+    expect(
+      find.byWidgetPredicate((w) => w is DropdownButtonFormField<int?>),
+      findsNothing,
+    );
+
+    // Let the restore land; the card now appears pre-filled.
+    completer.complete(const SavedPlan(downloadMbps: 300, monthlyPrice: 70));
+    await tester.pumpAndSettle();
+
     expect(
       tester.widget<TextField>(find.byType(TextField)).controller?.text,
       '70',

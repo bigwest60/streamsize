@@ -42,12 +42,30 @@ void main() {
     expect(await service().loadPlan(), isNull);
   });
 
-  test('returns null when the snapshot has no tier', () async {
-    // A price without a tier is not a usable plan (the core CurrentPlan model
-    // requires a tier), so it must load as "nothing saved".
+  test('preserves a price-only snapshot (tier omitted)', () async {
+    // Both plan inputs are independently optional: a price without a tier is
+    // still a valid answer worth restoring. It simply cannot produce a savings
+    // estimate until a tier is known.
     await File('${tempDir.path}/plan_preference.json')
         .writeAsString('{"version":1,"downloadMbps":null,"monthlyPrice":70}');
+    final loaded = await service().loadPlan();
+    expect(loaded, isNotNull);
+    expect(loaded!.downloadMbps, isNull);
+    expect(loaded.monthlyPrice, 70);
+  });
+
+  test('returns null when the snapshot has neither tier nor price', () async {
+    await File('${tempDir.path}/plan_preference.json')
+        .writeAsString('{"version":1,"downloadMbps":null,"monthlyPrice":null}');
     expect(await service().loadPlan(), isNull);
+  });
+
+  test('round-trips a price-only plan (tier omitted)', () async {
+    await service().savePlan(const SavedPlan(monthlyPrice: 70));
+    final loaded = await service().loadPlan();
+    expect(loaded, isNotNull);
+    expect(loaded!.downloadMbps, isNull);
+    expect(loaded.monthlyPrice, 70);
   });
 
   test('fromJson returns null when tier or price has the wrong type', () {

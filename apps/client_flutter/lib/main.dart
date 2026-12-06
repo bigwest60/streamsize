@@ -105,6 +105,11 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
   /// putIfAbsent guard on category overrides).
   bool _planUserEdited = false;
 
+  /// True until the persisted-plan restore settles. The plan card stays hidden
+  /// while loading so a late restore can't desync its controls and an early
+  /// edit can't persist a half-restored snapshot over the saved one.
+  bool _planLoading = true;
+
   /// User category corrections keyed by device display name, persisted so
   /// they survive restarts (see TODOS.md: scan results persistence).
   final Map<String, DeviceCategory> _categoryOverrides = {};
@@ -210,15 +215,19 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
 
   /// Restores the persisted current-plan answer so return visits pre-fill the
   /// optional plan question instead of starting blank. Non-fatal: a missing,
-  /// corrupt, or unreadable store just leaves the plan empty. The
-  /// [_planUserEdited] guard ensures a slow read can't overwrite a choice the
-  /// user already made this session.
+  /// corrupt, or unreadable store just leaves the plan empty. The plan card is
+  /// hidden until this settles (see [_planLoading]), so the restore always
+  /// lands before the controls exist; the [_planUserEdited] guard is a
+  /// belt-and-braces backstop should that ordering ever change.
   Future<void> _loadPlan() async {
     final plan = await _planPrefs.loadPlan();
-    if (!mounted || plan == null || _planUserEdited) return;
+    if (!mounted) return;
     setState(() {
-      _currentTierMbps = plan.downloadMbps;
-      _currentMonthlyPrice = plan.monthlyPrice;
+      _planLoading = false;
+      if (plan != null && !_planUserEdited) {
+        _currentTierMbps = plan.downloadMbps;
+        _currentMonthlyPrice = plan.monthlyPrice;
+      }
     });
   }
 
@@ -691,6 +700,7 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
         }),
         currentTierMbps: _currentTierMbps,
         currentMonthlyPrice: _currentMonthlyPrice,
+        planLoading: _planLoading,
         onCurrentTierChanged: _onCurrentTierChanged,
         onCurrentPriceChanged: _onCurrentPriceChanged,
       ),
