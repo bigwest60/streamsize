@@ -225,10 +225,21 @@ class _RecommendationFlowPageState extends State<RecommendationFlowPage> {
     setState(() {
       _planLoading = false;
       if (plan != null && !_planUserEdited) {
-        _currentTierMbps = plan.downloadMbps;
+        _currentTierMbps = _supportedPlanTier(plan.downloadMbps);
         _currentMonthlyPrice = plan.monthlyPrice;
       }
     });
+  }
+
+  /// Returns [tier] only when the current-plan dropdown actually offers it.
+  /// A corrupted value — or one orphaned by a future change to
+  /// kCurrentPlanTierOptions — is treated as "Not sure / skip" (null): the
+  /// dropdown asserts when its initialValue matches no item, which would stop
+  /// the usage step from rendering, and the savings math should never see a
+  /// tier the user cannot actually select.
+  int? _supportedPlanTier(int? tier) {
+    if (tier == null) return null;
+    return kCurrentPlanTierOptions.contains(tier) ? tier : null;
   }
 
   /// Persists the current in-memory plan answer. Called on every tier/price

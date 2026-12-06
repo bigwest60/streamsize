@@ -164,4 +164,28 @@ void main() {
     );
     expect(_tierDropdownText('300 Mbps'), findsOneWidget);
   });
+
+  testWidgets('restores an unsupported tier as Not sure / skip',
+      (tester) async {
+    // 250 is not in kCurrentPlanTierOptions — e.g. a corrupted file, or a
+    // tier orphaned by a future option change. It must not reach the
+    // dropdown's initialValue, which asserts on a value matching no item and
+    // would stop the usage step from rendering.
+    final planService = _FakePlanPreference(
+      const SavedPlan(downloadMbps: 250, monthlyPrice: 70),
+    );
+    await pumpFlow(tester, planService);
+
+    await tapInViewport(tester, find.text('Continue')); // -> devices
+    await tapInViewport(tester, find.text('Continue')); // -> usage
+    expect(find.text('How busy does your home get?'), findsOneWidget);
+
+    // The usage step renders and the unsupported tier falls back to the skip
+    // option; the valid price is still restored.
+    expect(_tierDropdownText('Not sure / skip'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller?.text,
+      '70',
+    );
+  });
 }
